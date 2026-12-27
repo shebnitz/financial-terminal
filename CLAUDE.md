@@ -9,7 +9,7 @@ and keep *this* file updated with every future change, the same discipline the o
 followed.
 
 Last synced from the Claude Docs charter (`520a4d43-dd8d-4fb6-a0fb-3c3b090418e4`) at **v1.15
-(2026-12-20)**. If you change scope, ship a tier, fix a bug, or make a decision worth
+(2026-12-20)**; maintained directly in this file since then (current: **v1.16, 2026-12-27**). If you change scope, ship a tier, fix a bug, or make a decision worth
 remembering, update this file in the same commit/session — don't let it drift the way a
 second source of truth always eventually does.
 
@@ -22,7 +22,9 @@ trading account, who is also learning Python, Git, and GitHub by building this p
 project has two purposes, stated by the owner from the start: (1) build a genuinely useful free
 financial-data terminal, and (2) learn Python/VS Code/GitHub along the way.
 
-As of **2026-12-26**, the owner is weighing a switch from this Claude Docs + Cowork-style session
+**Decided 2026-12-27: the switch happened.** Development now runs in Claude Code under the
+Working Agreement v2 in Section 5. Background, kept for the record: as of 2026-12-26 the owner
+was weighing a switch from this Claude Docs + Cowork-style session
 (file edits proxied through a device bridge: stage → edit → commit → verify, with no direct
 `device_bash` on his machine) to **Claude Code running directly in this repo**, specifically
 to speed up the build. Claude Code's convention of auto-loading a `CLAUDE.md` at the repo root
@@ -62,7 +64,7 @@ being deleted; see Section 9 for the recommendation on what happens to it.
 **Status as of this charter:** the first working slice is built and running — `sec_edgar.py`
 looks up any ticker's CIK, fetches its XBRL company facts, and builds a table for one of the
 three statements; `app.py` is the Streamlit GUI on top of it (ticker box, statement picker,
-CSV export); an offline test suite (3 tests, at charter-creation time — now 117) verifies the
+CSV export); an offline test suite (3 tests, at charter-creation time — now 130) verifies the
 trickier parsing logic without touching the network. The owner has it running end-to-end and is
 partway through setting up Git/GitHub.
 
@@ -134,10 +136,14 @@ Section 4.
 | Accounts payable | `AccountsPayableCurrent` | New |
 | Accrued and other current liabilities | `AccruedLiabilitiesCurrent` | New |
 | Operating lease liabilities, current | `OperatingLeaseLiabilityCurrent` | New |
-| Long-term debt, current portion | `LongTermDebtCurrent` **+ `NotesPayableCurrent` fallback (added v1.15, see 1.12)** | New |
+| Short-term borrowings | `ShortTermBorrowings`, `CommercialPaper`, `OtherShortTermBorrowings` | **v1.16** |
+| Long-term debt, current portion | `LongTermDebtCurrent`, `NotesPayableCurrent` (v1.15), `LongTermDebtAndCapitalLeaseObligationsCurrent`, `DebtCurrent` (both v1.16) | New |
 | **Total current liabilities** | `LiabilitiesCurrent` | Built |
-| Long-term debt | `LongTermDebtNoncurrent`, `LongTermDebt` | Built |
+| Long-term debt | `LongTermDebtNoncurrent`, `LongTermDebtAndCapitalLeaseObligations`, `LongTermNotesAndLoans`, `LongTermNotesPayable` (all three v1.16), `LongTermDebt` | Built |
 | Operating lease liabilities, non-current | `OperatingLeaseLiabilityNoncurrent` | New |
+| Finance lease liabilities, current | `FinanceLeaseLiabilityCurrent` | **v1.16** |
+| Finance lease liabilities, non-current | `FinanceLeaseLiabilityNoncurrent` | **v1.16** |
+| Finance lease liabilities, total | `FinanceLeaseLiability`; else current + non-current | **v1.16** |
 | Deferred tax liabilities | `DeferredTaxLiabilitiesNoncurrent` | New |
 | Other long-term liabilities | `OtherLiabilitiesNoncurrent` | New |
 | **Total liabilities** | `Liabilities` | Built |
@@ -184,7 +190,7 @@ Section 4.
 | Deferred income taxes | `DeferredIncomeTaxExpenseBenefit` | New |
 | **Net cash from operating activities** | `NetCashProvidedByUsedInOperatingActivities` | Built |
 | Capital expenditures | `PaymentsToAcquirePropertyPlantAndEquipment` | Built |
-| Purchases of investments | `PaymentsToAcquireInvestments` | New |
+| Purchases of investments | `PaymentsToAcquireInvestments`, `PaymentsToAcquireMarketableSecurities` (v1.16), `PaymentsToAcquireAvailableForSaleSecuritiesDebt` | New |
 | Maturities/sales of investments | `ProceedsFromSaleMaturityAndCollectionsOfInvestments` (**plus the AFS-securities fallback — see 1.12 v1.14**) | New |
 | Acquisitions, net of cash acquired | `PaymentsToAcquireBusinessesNetOfCashAcquired` | New |
 | **Net cash from investing activities** | `NetCashProvidedByUsedInInvestingActivities` | Built |
@@ -203,15 +209,21 @@ Section 4.
 | Operating margin % | Operating income / Total revenue |
 | Net margin % | Net income / Total revenue |
 | Free cash flow | Net cash from operating activities − Capital expenditures |
-| **Total debt** | Long-term debt + Long-term debt, current portion |
+| **Total debt** | Short-term borrowings + Long-term debt, current portion + Long-term debt + Finance lease liabilities — tag-aware, see note below (v1.16) |
 | Debt / equity | Total debt / Total stockholders' equity |
 | Current ratio | Total current assets / Total current liabilities |
 | LT (non-current) liabilities | `LiabilitiesNoncurrent` tag when reported; else Total liabilities − Total current liabilities |
 
-> **Total debt is still under-inclusive.** v1.19 of the version history (planning only, not
-> shipped) calls for folding in Short-term debt/borrowings and Finance lease liabilities too,
-> so Total debt reflects the fullest interest-bearing figure available. This has **not been
-> built** — see Section 3 (what's left) and Section 4 (known gaps, ORCL specifically).
+> **Total debt (v1.16) is tag-aware.** `build_statement()` records which XBRL tag supplied each
+> line item's value for each period, and `_total_debt()` uses that to avoid double-counting:
+> a debt line sourced from a lease-inclusive tag (`LongTermDebtAndCapitalLeaseObligations*`,
+> `DebtCurrent`) doesn't get finance leases added again; a `DebtCurrent`-sourced current line
+> already includes short-term borrowings; and a Short-term borrowings figure within 2% of the
+> current-debt figure is treated as the same balance tagged twice (IBM). Finance leases use the
+> current/non-current split when reported, else the total (MSFT reports only the total).
+> Validated against live SEC data for ORCL, GOOGL, MSFT, AAPL, META, AMZN, TSLA, NVDA, KO, T,
+> IBM — e.g. T FY2025 = $136,100M, matching its `LongTermDebt` + finance leases exactly.
+> Residual imperfections are listed in Section 4.
 
 #### Market data (Finviz-sourced, via `finvizfinance`'s `stock_fundament()`)
 
@@ -396,14 +408,31 @@ checklist checkmarks plus the version-history entries in 1.12.
   data foundation possible (Tiers 1–4) before adding any agentic layer on top. *(See Section
   1.11, Long-Term Vision, for the fuller version of this.)*
 
-**Tier 6 — Valuation Engine (Cost of Debt / Cost of Equity / WACC)** *(PLANNING ONLY — nothing
-shipped as code)*
+**Tier 6 — Valuation Engine (Cost of Debt / Cost of Equity / WACC)** *(in progress — 6a
+shipped v1.16; 6b–6d approved 2026-12-27, not started)*
 Bumped ahead of the remaining Tier 5 stretch items per the owner's priority call (v1.8,
-2026-10-23). v1.9 (2026-10-24) added two checklist items specifically: a standalone Short-term
-debt/borrowings line item and Finance lease liabilities, both meant to be folded directly into
-the Total debt formula (Section 1.3) so it reflects the fullest interest-bearing debt figure
-available — **this is the still-open expansion** referenced in Section 1.3's note and Section
-4's ORCL gap. No `TIER6_GUIDE.md` exists (consistent with this tier being planning-only).
+2026-10-23); v1.9 added the Total-debt expansion. Builds toward the comps-style valuation
+workbook the owner keeps by hand, from free data only. Approved plan (2026-12-27), one PR each:
+- [x] **6a — Debt foundation (v1.16):** Short-term borrowings and Finance lease liabilities
+  folded into a tag-aware Total debt; ORCL's non-current debt tag found
+  (`LongTermNotesAndLoans` / `LongTermNotesPayable`); KO/T long-term debt (combined tag);
+  GOOGL/AMZN Purchases of investments; GOOG Maturities/sales confirmed already working.
+- [ ] **6b — FRED connector:** new `fred_data.py` reusing `_get_json`'s cache pattern —
+  10-year Treasury (`DGS10`) and ICE BofA option-adjusted spread series by rating. Needs the
+  owner's free FRED API key (entered via a secure credential form, never in chat or the repo).
+- [ ] **6c — Cost of Debt:** synthetic rating from interest coverage → spread (Credit Spread
+  Sensitivity matrix: risk-free + Country Risk Premium + rating-tier OAS); Market Value of Debt
+  via a level-pay bond approximation (book debt, interest expense, assumed maturity N, at the
+  Cost of Debt rate); operating-lease capitalization from SEC's per-year
+  `LesseeOperatingLeaseLiabilityPaymentsDue*` tags. Confirm the owner's workbook assumptions (N,
+  rating table) before building.
+- [ ] **6d — Cost of Equity + WACC:** CAPM (risk-free + Beta × ERP) with a cached snapshot of
+  Damodaran's ERP/CRP tables (refreshed by hand — needs `pages.stern.nyu.edu` allowed in the
+  cloud environment), WACC from Market Value of Equity (Finviz Market Cap) and debt, surfaced
+  in a new **Valuation** tab.
+- [ ] Stretch, deferred — per-tranche coupon/maturity via `FilingSummary.xml` + rendered
+  Financial Report tables (individual notes share dimensional tags the companyfacts API
+  doesn't expose); off-balance-sheet purchase/capacity commitments.
 
 **Tier 7 — TTM Column** *(shipped, v1.10, with two real bugs found and fixed post-ship)*
 - [x] TTM column added to Income Statement and Cash Flow Statement tables, quarterly mode only
@@ -477,6 +506,9 @@ let them live only in chat history.
 
 ### 1.10 Working Conventions & Preferences
 
+> **Superseded 2026-12-27 by Working Agreement v2 (Section 5)** for items 3 and 5 below. Kept
+> verbatim as the historical record.
+
 These are the owner's explicit process preferences. They matter as much as the technical content —
 read Section 9 (the Claude Code recommendation) for how to adapt the ones that were specific to
 the old collaboration style:
@@ -513,12 +545,27 @@ only — nothing shipped as code" at v1.6; it remains planning-only.
 **Budget ladder:** capped at **$99/month** for any paid component of this vision (none has been
 adopted yet — everything shipped so far is free).
 
-**Phased roadmap** (high-level, resequenceable) and a short list of open questions specific to
-this long-term vision exist in the original charter but were not re-transcribed verbatim into
-this file — if you pick up long-term-vision work, read the live Claude Docs charter's Section
-11 directly (or ask the owner to confirm current priority) before committing to a specific build
-order, since this section is explicitly speculative and was never prioritized against Tiers
-1–8.
+**Phased roadmap** (high-level, resequenceable — restored v1.16 from the charter's v1.13 Word
+export):
+- **Phase A** — settle the frontend-stack question; stand up the free TradingView widget
+  embed; register for Schwab's Trader API and confirm what it actually returns.
+- **Phase B** — Economic Indicators panel from free gov/FRED APIs, categorized
+  Leading/Coincident/Lagging (Leading: ISM New Orders, Building Permits, 10Y–2Y spread,
+  Initial Jobless Claims; Coincident: Nonfarm Payrolls, Industrial Production, Real Personal
+  Income; Lagging: Unemployment Rate, CPI).
+- **Phase C** — Analyst Consensus + News Sentiment scorecard (Finviz/yfinance + local
+  FinBERT/VADER scoring of free RSS headlines).
+- **Phase D** — Options Analysis wired to real Schwab chains (the owner has a Schwab/thinkorswim
+  account; Schwab's Trader API is free for individual account holders), reusing the owner's
+  Options Lab Black-Scholes/Greeks engine. Fallbacks: Tradier sandbox, FlashAlpha free tier.
+
+Ordering is a default, not a commitment. **Open questions before Phase A:** (1) frontend stack
+— stay in Streamlit, or move to a React/Svelte + Python-backend split or desktop wrapper (decide
+before the Tier 5 multipage restructure, which would be partly throwaway under React);
+(2) Schwab Trader API registration details and what the individual tier returns for options
+chains; (3) the Macro Tracker Google Sheet — reference material, or a programmatic data
+source? A visual mockup of the target layout exists as a Claude artifact
+(`claude.ai/artifact/5jU7GWjnRRhN84Q69wUFU3`).
 
 **Explicitly deferred, as of the most recent restatement:** establishing the most accurate free
 data foundation possible (Tiers 1–4, all shipped) before adding any agentic layer on top. No
@@ -616,12 +663,29 @@ decision gets made:
   (likely a company-specific custom XBRL extension tag — none of the standard candidates return
   data for it), so ORCL's Total debt is still understated by roughly $122B (FY2026) until that's
   found. See `TAG_COVERAGE_GUIDE.md`'s Part 1c and Part 4c.
+- **v1.16** (2026-12-27) — ships **Tier 6a**, the first Claude Code PR under Working Agreement
+  v2, validated against live SEC data for 11 companies. Adds Short-term borrowings and Finance
+  lease liabilities (current / non-current / total) line items and makes Total debt tag-aware
+  (see the note under Section 1.3's derived metrics) so lease-inclusive tags (KO, T, TSLA's
+  `DebtCurrent`) and one balance tagged twice (IBM) aren't double-counted. Closes the ORCL gap:
+  its non-current debt is `LongTermNotesAndLoans` ($124,927M at 2026-11-30) /
+  `LongTermNotesPayable` ($122,342M FY2026), so ORCL Total debt goes from ~$10B to $145.4B. KO
+  and T showed a blank Long-term debt row before (they report only the combined
+  debt-plus-leases tag); fixed. Purchases of investments now tries
+  `PaymentsToAcquireMarketableSecurities` before the AFS tag — GOOGL was blank and AMZN was
+  understated ~40x ($1.4B note figure vs. $54.8B cash-flow line, FY2025). GOOG's
+  Maturities/sales "open gap" from v1.14 turned out to be already covered by
+  `ProceedsFromSaleAndMaturityOfMarketableSecurities` (comment corrected). **Visible effect:**
+  Total debt rises wherever finance leases sit outside the debt line — most dramatically MSFT,
+  $35.5B → $106.5B (2026-09-30) from its $71.0B of finance leases — and Comparables EV rises with
+  it. 13 new offline tests (`tests/test_total_debt.py`); 130 passing. Same PR also records the
+  Working Agreement v2 and the Tier 6 plan, and restores Section 1.11's phased roadmap.
 
 ---
 
 ## 2. Current State: What's Built
 
-As of 2026-12-26, in this repo:
+As of 2026-12-27 (v1.16), in this repo:
 
 - **`sec_edgar.py`** (77,598 bytes) — the data layer. `STATEMENTS` tag map covering all three
   statements per Section 1.3 above, `build_statement()` with the first-tag-wins fallback
@@ -638,7 +702,7 @@ As of 2026-12-26, in this repo:
   Tag Coverage work, not a numbered Tier) for checking whether a given ticker's real SEC filing
   data actually populates every field the app expects, surfacing gaps before the owner finds them
   by hand.
-- **`tests/`** — 117 tests passing, across `test_sec_edgar.py`, `test_app.py`,
+- **`tests/`** — 130 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_app.py`,
   `test_app_comparables.py`, `test_comparables.py`, `test_concurrent_comparables.py`,
   `test_coverage_check.py`, `test_dollar_units.py`, `test_error_handling.py`,
   `test_growth_chart.py`, `test_period_type.py`, `test_trend_chart.py`, `test_ttm_column.py`.
@@ -658,7 +722,8 @@ As of 2026-12-26, in this repo:
   `TIER8_GUIDE.md` (no `TIER6_GUIDE.md` — Tier 6 is planning-only). See Section 6 for a full
   catalog.
 - Git: a public GitHub repo, with a working branch→PR→merge habit established since Tier 1.
-  Nothing auto-syncs — the owner runs `git add`/`commit`/`push` himself.
+  Under Working Agreement v2 (Section 5), Claude Code pushes feature branches and opens PRs;
+  only the owner merges.
 
 All of the above is confirmed current as of this session (file sizes/mtimes cross-checked
 against the live repo on 2026-12-26).
@@ -667,33 +732,19 @@ against the live repo on 2026-12-26).
 
 ## 3. What's Left: Remaining Roadmap
 
-In priority order, based on the charter's own sequencing and what's still open:
+In priority order (re-confirmed by the owner 2026-12-27):
 
-1. **Tier 6 — Valuation Engine (Cost of Debt / Cost of Equity / WACC).** Planning-only
-   currently — no `TIER6_GUIDE.md`, no code. This is next in the charter's own priority
-   ordering (it was explicitly bumped ahead of remaining Tier 5 items). Includes the Total-debt
-   expansion (Short-term debt/borrowings + Finance lease liabilities) described in Section 1.3
-   and 1.7 above — this would also close the ORCL Total-debt understatement described in
-   Section 4.
-2. **ORCL's non-current Long-term debt tag** (see Section 4) — a good first target for
-   `coverage_check.py`, since it's a concrete, bounded, already-diagnosed gap rather than an
-   open-ended feature.
-3. **The shared Quarterly/TTM period-mode toggle** for Comparables Analysis (noted as an open
-   gap in Section 1.5/Tier 3) — Comparables Analysis is currently TTM-only.
-4. **Remaining Tier 5 stretch items**: a multipage Streamlit restructure, and swapping the JSON
-   file cache for SQLite. Neither has been started.
-5. **Long-Term Vision (Section 1.11)** — the four pillars (charts, options, economic
-   indicators, analyst consensus/sentiment) plus an eventual agentic/MCP-server layer. Entirely
-   unstarted, and was explicitly deferred until the data foundation (Tiers 1–4) was solid — that
-   condition is now satisfied, so this becomes reasonable to pick up once Tier 6 and the
-   smaller gaps above are handled, but there's no committed build order yet. Read the live
-   Claude Docs charter's own Section 11 phased roadmap before committing to a sequence (see the
-   note at the end of Section 1.11 above).
-6. **GOOG's Maturities/sales of investments tag** — flagged as still-open in the v1.14 version
-   history entry; not yet investigated.
-
-None of these are currently blocked on a decision from the owner — they're ready to pick up in
-priority order whenever work resumes.
+1. **Tier 6b–6d — Valuation Engine.** 6a shipped (v1.16). Next: 6b FRED connector (needs the
+   owner's free FRED API key), 6c Cost of Debt / Market Value of Debt / lease capitalization,
+   6d Cost of Equity + WACC + Valuation tab. Details and checklist in Section 1.7, Tier 6.
+2. **Frontend-stack decision (Section 1.11, open question 1)** — decide before item 4's
+   multipage restructure. Not blocking Tier 6, which is mostly data layer.
+3. **The shared Quarterly/TTM period-mode toggle** for Comparables Analysis (Section 1.5/Tier 3
+   gap) — Comparables Analysis is currently TTM-only.
+4. **Remaining Tier 5 stretch items**: multipage Streamlit restructure; JSON cache → SQLite.
+5. **Long-Term Vision (Section 1.11)** — Phases A–D, plus an eventual agentic/MCP layer.
+6. **Investing-activities tag gaps found in v1.16's live check** (Section 4) — small, bounded,
+   good `coverage_check.py` targets.
 
 ---
 
@@ -701,26 +752,20 @@ priority order whenever work resumes.
 
 Keep this section honest and current — it's the "don't assume, check here first" list.
 
-- **ORCL's Long-term debt (non-current) tag.** v1.15 (this session) fixed the current portion
-  (`NotesPayableCurrent`), but the non-current line is still blank for Oracle. Standard tags
-  tried and confirmed to have no data for ORCL: `LongTermDebtNoncurrent`,
-  `NotesPayableNoncurrent`, `LongTermDebt` (only a stale $0 FY2022 entry),
-  `LongTermDebtAndCapitalLeaseObligations`,
-  `LongTermDebtAndCapitalLeaseObligationsCurrent`. This points to a company-specific custom
-  XBRL extension tag (likely `orcl:`-prefixed) that hasn't been identified — a good first
-  target for `coverage_check.py ORCL`, run from an environment with unrestricted SEC access
-  (this session's sandbox has egress restrictions that blocked identifying it directly — see
-  the note on sandbox limitations below). Until found, **ORCL's Total debt figure is understated
-  by roughly $122B (FY2026)** — the non-current amount this gap leaves out. A usable
-  approximate stand-in, if needed before the real tag is found: `DebtInstrumentCarryingAmount`
-  = $130,105M FY2026 (gross footnote face value; cross-checks closely against
-  $122,342M + $7,199M = $129,541M, the ~$560M gap being unamortized discount/issuance costs).
-- **GOOG's Maturities/sales of investments tag** — still unidentified as of v1.14 (MSFT's real
-  tag, `ProceedsFromMaturitiesPrepaymentsAndCallsOfAvailableForSaleSecurities`, was found and
-  added; GOOG's equivalent was not).
-- **Total debt formula is under-inclusive** until Tier 6's planned expansion (Short-term
-  debt/borrowings + Finance lease liabilities) ships — see Section 1.3's note and Section 3,
-  item 1.
+- **Total debt — residual imperfections (v1.16):** (1) a company that folds finance leases into
+  its plain `LongTermDebtNoncurrent` line gets them counted twice — IBM appears to (~$1B,
+  ~2%); the tag alone can't reveal it. (2) Several companies (AAPL, META, IBM) tag finance
+  leases only at fiscal year-end, so their Q1–Q3 Total debt excludes leases while Q4 includes
+  them — a small (~1–2%) seasonal step, not fabricated over. (3) KO reports commercial paper
+  and other short-term borrowings separately; first-tag-wins keeps only commercial paper.
+  (4) Ford's (F) balance-sheet debt uses company-specific tags (no standard data after 2020).
+- **Investing-activities gaps (found v1.16, not yet fixed):** META Maturities/sales of
+  investments is blank (and its FY2025 Q4 Purchases can't be derived — the annual figure and
+  the 9-month cumulative sit under different tags); NVDA and ORCL have blank quarters in
+  Purchases/Maturities. GOOG Maturities/sales excludes its separate ~$1.9B "other investments"
+  line by design (first-tag-wins).
+- **Resolved in v1.16:** ORCL non-current debt (was ~$122B understated); GOOG
+  Maturities/sales (was never actually blank — stale note); Total debt under-inclusiveness.
 - **No free source for genuine single-name daily CDS exists.** (Answered as a direct factual
   question this session, not a code gap, but worth keeping here since it'll likely come up
   again if credit-risk features get built.) Proprietary vendors (S&P Global/former IHS Markit,
@@ -730,47 +775,36 @@ Keep this section honest and current — it's the "don't assume, check here firs
   build a bond-implied credit spread from free FINRA TRACE bond trade data minus the free FRED
   Treasury par yield curve. Not built — flagged here in case it becomes a Long-Term Vision
   feature.
-- **Sandbox/tooling note, not a code gap:** whichever environment continues this work, if it's
-  a sandboxed cloud session rather than a developer machine with normal internet access, direct
-  `curl`/`requests` calls to `data.sec.gov` may be blocked by an egress proxy — this was true of
-  the Cowork-style session that did the v1.15 work. `coverage_check.py`, run directly on
-  the owner's own machine (which has normal internet access), does not have this limitation and is
-  the right tool for chasing any further tag-coverage gaps.
+- **Sandbox/tooling note, not a code gap:** Claude Code cloud sessions for this repo run in a
+  personal environment named `financial-terminal` whose network allowlist includes
+  `data.sec.gov`, `www.sec.gov`, `api.stlouisfed.org` and `finviz.com`, so live SEC checks work
+  there. Any other host (e.g. Damodaran's `pages.stern.nyu.edu` for 6d) must be added to that
+  environment first. Cloud sessions must not send the owner's real name/email to SEC — use a
+  generic contact string in the User-Agent for ad-hoc checks.
 
 ---
 
-## 5. Working Conventions & Preferences (recap, Claude-Code-specific notes added)
+## 5. Working Agreement v2 (approved by the owner 2026-12-27)
 
-See Section 1.10 for the original, full list. Notes on how each should probably translate if
-this project moves to Claude Code:
+Replaces Section 1.10 items 3 and 5 for Claude Code work; everything else in 1.10 still holds.
 
-- **Scope changes recorded before code changes, roadmap as source of truth** — unchanged in
-  spirit. Update this file's Section 3 (what's left) instead of (or in addition to) the Claude
-  Docs charter, going forward.
-- **Every new function gets an offline test before "done"** — unchanged, and should hold
-  regardless of which tool is writing the code. 117 passing tests is the current baseline; keep
-  it climbing, don't let it regress.
-- **"the owner drives the terminal and VS Code himself... code gets written and explained, not
-  just handed over"** — this is the one preference in direct tension with "ramp up the speed of
-  building." If the owner adopts Claude Code specifically for speed, this preference likely needs
-  explicit renegotiation: does he still want each change narrated/explained (just faster,
-  without the device-bridge round-trip), or does he want Claude Code to move autonomously
-  through a tier and report back? **Don't assume — ask, or infer from how the first Claude Code
-  session actually goes and confirm.**
-- **"Claude proposes designs and flags open questions; the owner decides and approves scope before
-  building begins on a tier"** — this should hold regardless of tooling. Tier 6 (Valuation
-  Engine) is the next tier and hasn't had its design explicitly re-confirmed recently; good
-  first move in a new Claude Code session is probably proposing Tier 6's concrete design before
-  writing code for it.
-- **Nothing syncs to GitHub automatically; double-check `.env` isn't tracked before any push**
-  — unchanged, and arguably more important with Claude Code's direct repo/bash access: it would
-  be easy for an agent with direct `git push` ability to push without the same pause a human
-  typing the command gets. Keep confirming before every push, don't automate it away.
-- **Attribution note for this repo specifically:** this session's git commits/PRs (if any are
-  made from this Cowork-style session going forward) carry a specific Claude-session
-  attribution footer per this session's own configuration. A Claude Code session will have its
-  own attribution convention — check its current instructions rather than copying this
-  session's footer verbatim.
+1. **Scope first.** The owner approves each tier's (or sub-tier's) scope before building starts.
+   Scope changes get recorded in this file before code changes; Section 3 is the live roadmap.
+2. **Autonomous within approved scope.** Claude Code builds, writes offline tests, validates
+   against live SEC data where the environment allows, commits, pushes a feature branch, and
+   opens a PR — without stopping for step-by-step approval.
+3. **The owner merges every PR.** Claude never pushes to or merges into `main`. Each merged PR is
+   the owner's checkpoint.
+4. **Every new function gets an offline test before "done."** The suite only grows (130 at
+   v1.16).
+5. **PR summaries instead of teaching guides.** Each PR states what changed, why, the visible
+   effect on numbers, and what live-data checks ran. A narrated `TIERx_GUIDE.md` only when the
+   owner asks for one.
+6. **This file is updated in the same PR** — version history (1.12), roadmap (3), known gaps (4).
+7. **Privacy and secrets.** No personal name/email in tracked files (Section 8); `.env` never
+   tracked; API keys (e.g. FRED) go through the environment's credential store, never the repo
+   or chat.
+8. **One branch per session, per the session's instructions;** PRs target `main`.
 
 ---
 
@@ -835,7 +869,8 @@ Financial Terminal/
     ├── test_growth_chart.py
     ├── test_period_type.py
     ├── test_trend_chart.py
-    └── test_ttm_column.py
+    ├── test_ttm_column.py
+    └── test_total_debt.py
 ```
 
 (Also present, not part of the app itself: `Financial Terminal Project Charter & Framework
@@ -908,3 +943,7 @@ one actively-updated document going forward. Two reasonable options, the owner's
 Given the owner's own stated priority (speed), **freezing it is the simpler, lower-maintenance
 choice** and is the default recommendation — but it's genuinely a judgment call with no wrong
 answer, so worth a one-line confirmation from the owner rather than deciding it silently.
+
+**Outcome (2026-12-27):** the owner moved to Claude Code and approved Working Agreement v2
+(Section 5). The Claude Docs charter is treated as frozen at v1.15 unless the owner says
+otherwise; this file carries v1.16 onward.

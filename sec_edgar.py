@@ -446,6 +446,17 @@ STATEMENTS: dict[str, list[LineItem]] = {
             category="Liabilities",
         ),
         LineItem(
+            # Tier 6a (v1.16): commercial paper, revolver draws and other
+            # short-term notes -- debt that was NEVER long-term, so it isn't
+            # in "Long-term debt, current portion" either. GOOGL and AAPL
+            # report it as CommercialPaper, AMZN/IBM as ShortTermBorrowings.
+            # Folded into Total debt (see _total_debt below).
+            "Short-term borrowings",
+            ["ShortTermBorrowings", "CommercialPaper", "OtherShortTermBorrowings"],
+            "instant",
+            category="Liabilities",
+        ),
+        LineItem(
             "Long-term debt, current portion",
             [
                 "LongTermDebtCurrent",
@@ -458,6 +469,13 @@ STATEMENTS: dict[str, list[LineItem]] = {
                 # this only fills in a quarter/year LongTermDebtCurrent leaves
                 # blank, exactly like every other fallback tag in this file.
                 "NotesPayableCurrent",
+                # Tier 6a (v1.16): KO tags its current debt only as
+                # LongTermDebtAndCapitalLeaseObligationsCurrent ($4,923M,
+                # Q3 2026), and T/TSLA only as DebtCurrent. Both are
+                # "lease-inclusive" and DebtCurrent also includes short-term
+                # borrowings -- see LEASE_INCLUSIVE_DEBT_TAGS / _total_debt.
+                "LongTermDebtAndCapitalLeaseObligationsCurrent",
+                "DebtCurrent",
             ],
             "instant",
             category="Liabilities",
@@ -465,7 +483,26 @@ STATEMENTS: dict[str, list[LineItem]] = {
         LineItem("Total current liabilities", ["LiabilitiesCurrent"], "instant", category="Liabilities"),
         LineItem(
             "Long-term debt",
-            ["LongTermDebtNoncurrent", "LongTermDebt"],
+            [
+                "LongTermDebtNoncurrent",
+                # Tier 6a (v1.16): KO and T report non-current debt ONLY as
+                # this combined debt-plus-finance-leases tag (KO $36,623M,
+                # T $150,144M, Q3 2026) -- before this, both showed a blank
+                # Long-term debt row. Listed ahead of LongTermDebt on purpose:
+                # T's annual LongTermDebt fact is the TOTAL incl. the current
+                # portion, which would double-count the current slice.
+                "LongTermDebtAndCapitalLeaseObligations",
+                # ORCL's real non-current debt tags (closes the v1.15 open
+                # gap): LongTermNotesAndLoans has every quarter ($124,927M at
+                # 2026-11-30); LongTermNotesPayable only fiscal year-ends
+                # ($122,342M FY2026 -- the exact figure v1.15 said was missing).
+                "LongTermNotesAndLoans",
+                "LongTermNotesPayable",
+                # Last resort. Semantically this US-GAAP concept is total
+                # long-term debt INCLUDING the current portion, but some
+                # companies (TSLA: $7,956M) use it for just the non-current line.
+                "LongTermDebt",
+            ],
             "instant",
             category="Liabilities",
         ),
@@ -473,6 +510,34 @@ STATEMENTS: dict[str, list[LineItem]] = {
             "Operating lease liabilities, non-current",
             ["OperatingLeaseLiabilityNoncurrent"],
             "instant",
+            category="Liabilities",
+        ),
+        # Tier 6a (v1.16): finance leases are already interest-bearing,
+        # on-balance-sheet debt under their own accounting treatment, so they
+        # belong in Total debt (charter v1.9). Most companies put them inside
+        # "accrued" / "other long-term liabilities" rather than the debt line
+        # (MSFT: $70,973M at 2026-09-30, versus $35,481M of notes).
+        LineItem(
+            "Finance lease liabilities, current",
+            ["FinanceLeaseLiabilityCurrent"],
+            "instant",
+            category="Liabilities",
+        ),
+        LineItem(
+            "Finance lease liabilities, non-current",
+            ["FinanceLeaseLiabilityNoncurrent"],
+            "instant",
+            category="Liabilities",
+        ),
+        LineItem(
+            # MSFT reports only this total, never the current/non-current
+            # split, so the split rows above can't be the only source.
+            "Finance lease liabilities, total",
+            ["FinanceLeaseLiability"],
+            "instant",
+            fallback=lambda r: _safe_add(
+                r.get("Finance lease liabilities, current"), r.get("Finance lease liabilities, non-current")
+            ),
             category="Liabilities",
         ),
         LineItem(
@@ -734,6 +799,13 @@ STATEMENTS: dict[str, list[LineItem]] = {
             "Purchases of investments",
             [
                 "PaymentsToAcquireInvestments",
+                # Tier 6a (v1.16): GOOGL's and AMZN's real cash-flow line
+                # ($116,467M GOOGL 9M-2026; $54,770M AMZN FY2025). Listed
+                # AHEAD of the AFS tag below on purpose: AMZN also files a
+                # small note-level AFS figure ($1,400M FY2025) that was
+                # winning before and understating its purchases ~40x.
+                # Mirrors the proceeds-side tag order in the next item.
+                "PaymentsToAcquireMarketableSecurities",
                 # Meta switched to this tag some time after 2022 (the
                 # plain tag above has no data for them past that point)
                 # -- verified against Meta's own filed Q1-2026 data,
@@ -753,13 +825,13 @@ STATEMENTS: dict[str, list[LineItem]] = {
                 # is this one, confirmed live: $90.0B for FY2026 Q3's
                 # trailing-9-month cumulative alone.
                 "ProceedsFromMaturitiesPrepaymentsAndCallsOfAvailableForSaleSecurities",
-                # GOOG doesn't use any of the three tags above either.
-                # This fourth tag DOES have real GOOG data ($1.4-1.7B
-                # range), but that's suspiciously small next to GOOG's
-                # >$100B marketable-securities portfolio -- it's
-                # probably a secondary/"other investments" line, not
-                # GOOG's main maturities-and-sales figure. Still an
-                # open gap for GOOG; see TAG_COVERAGE_GUIDE.md.
+                # Corrected v1.16: GOOG is NOT an open gap. Its main figure
+                # comes through the SECOND tag above,
+                # ProceedsFromSaleAndMaturityOfMarketableSecurities
+                # ($88,516M 9M-2026, re-checked live 2026-12-27). This
+                # fourth tag is GOOG's separate, much smaller "other
+                # investments" line ($1,875M 9M-2026), which first-tag-wins
+                # leaves out -- a ~2% understatement for GOOG, by design.
                 "ProceedsFromSaleAndMaturityOfOtherInvestments",
             ],
             "duration",
@@ -853,6 +925,87 @@ def _safe_sub(a: float | None, b: float | None) -> float | None:
     return a - b
 
 
+# Tier 6a (v1.16): which XBRL tags already bundle extra debt INTO the value
+# they report, so _total_debt() doesn't count it twice. Verified against live
+# SEC data: T's LongTermDebtAndCapitalLeaseObligations + DebtCurrent equals
+# its LongTermDebt total plus its finance lease total to the dollar ($1,416M
+# at FY2024), and TSLA's balance-sheet captions are literally "Current
+# portion of debt and finance leases".
+LEASE_INCLUSIVE_DEBT_TAGS = frozenset(
+    {
+        "LongTermDebtAndCapitalLeaseObligations",
+        "LongTermDebtAndCapitalLeaseObligationsCurrent",
+        "DebtCurrent",
+    }
+)
+# DebtCurrent is ALL current debt: short-term borrowings plus the current
+# slice of long-term debt (and leases), so Short-term borrowings must not be
+# added on top of it.
+INCLUDES_SHORT_TERM_DEBT_TAGS = frozenset({"DebtCurrent"})
+
+# build_statement() hands each derived-metric formula this extra key: a
+# {line item label: XBRL tag that supplied this period's value} dict. Only
+# _total_debt() reads it; every other formula ignores it.
+SOURCES_KEY = "_sources"
+
+
+def _same_figure(a: float | None, b: float | None, tolerance: float = 0.02) -> bool:
+    """True when two reported values are (nearly) the same number -- the
+    sign one balance was tagged under two different concepts."""
+    if a is None or b is None or max(abs(a), abs(b)) == 0:
+        return False
+    return abs(a - b) / max(abs(a), abs(b)) <= tolerance
+
+
+def _total_debt(r: dict) -> float | None:
+    """Total interest-bearing debt for one period:
+    Short-term borrowings + Long-term debt (current + non-current) +
+    Finance lease liabilities -- minus whatever a lease-inclusive or
+    all-in tag (see the sets above) already rolled into a debt line.
+
+    Known imperfection: a company that folds finance leases into its
+    plain LongTermDebtNoncurrent line (IBM looks like one, ~$1B) gets
+    its leases counted twice -- the tag alone can't reveal that."""
+    sources = r.get(SOURCES_KEY) or {}
+    current_src = sources.get("Long-term debt, current portion")
+    noncurrent_src = sources.get("Long-term debt")
+    current_has_leases = current_src in LEASE_INCLUSIVE_DEBT_TAGS
+    noncurrent_has_leases = noncurrent_src in LEASE_INCLUSIVE_DEBT_TAGS
+
+    current = r.get("Long-term debt, current portion")
+    short_term = r.get("Short-term borrowings")
+    debt_lines = [r.get("Long-term debt"), current]
+    if current_src not in INCLUDES_SHORT_TERM_DEBT_TAGS and not _same_figure(short_term, current):
+        # _same_figure: IBM tags its one "Short-term debt" balance-sheet
+        # line (commercial paper + current maturities) under BOTH
+        # ShortTermBorrowings ($5,089M) and
+        # LongTermDebtAndCapitalLeaseObligationsCurrent ($5,059M) at
+        # FY2024 -- one number reported twice, not two debts. Two
+        # genuinely separate balances matching within 2% would be a
+        # coincidence; KO's commercial paper ($1,495M) vs. its current
+        # maturities ($1,822M) is the normal, distinct case.
+        debt_lines.append(short_term)
+    if all(v is None for v in debt_lines):
+        # No actual debt line reported this period: show blank rather than
+        # a "Total debt" made of nothing but leases.
+        return None
+
+    parts = list(debt_lines)
+    lease_current = r.get("Finance lease liabilities, current")
+    lease_noncurrent = r.get("Finance lease liabilities, non-current")
+    if lease_current is None and lease_noncurrent is None:
+        # Only a total is known (MSFT) -- add it only if neither debt
+        # line already carries leases.
+        if not (current_has_leases or noncurrent_has_leases):
+            parts.append(r.get("Finance lease liabilities, total"))
+    else:
+        if not current_has_leases:
+            parts.append(lease_current)
+        if not noncurrent_has_leases:
+            parts.append(lease_noncurrent)
+    return _safe_add(*parts)
+
+
 @dataclass
 class DerivedMetric:
     label: str
@@ -904,7 +1057,7 @@ DERIVED_METRICS: dict[str, list[DerivedMetric]] = {
     "Balance Sheet": [
         DerivedMetric(
             "Total debt",
-            lambda r: _safe_add(r.get("Long-term debt"), r.get("Long-term debt, current portion")),
+            _total_debt,
             category="Leverage & liquidity",
         ),
         DerivedMetric(
@@ -1235,6 +1388,7 @@ def build_statement(
 
     all_period_ends: set[str] = set()
     row_data: dict[str, dict[str, float]] = {}
+    row_sources: dict[str, dict[str, str]] = {}
 
     for item in line_items:
         # Merge points from every candidate tag, in priority order --
@@ -1253,7 +1407,11 @@ def build_statement(
             entries = _facts_for_tag(company_facts, tag, unit=item.unit)
             tag_points = _quarterly_points(entries, item.kind, period_type=period_type, additive=item.additive)
             for end, point in tag_points.items():
-                points.setdefault(end, point)
+                if end not in points:
+                    points[end] = point
+                    # Remember which tag won this period (Tier 6a) -- Total
+                    # debt needs it to avoid double-counting; see _total_debt.
+                    row_sources.setdefault(item.label, {})[end] = tag
         row_data[item.label] = {end: point["val"] * item.sign for end, point in points.items()}
         all_period_ends.update(row_data[item.label].keys())
 
@@ -1289,6 +1447,7 @@ def build_statement(
         row_data[metric.label] = {}
         for end in period_ends:
             period_values = {label: values.get(end) for label, values in row_data.items() if label != metric.label}
+            period_values[SOURCES_KEY] = {label: srcs[end] for label, srcs in row_sources.items() if end in srcs}
             row_data[metric.label][end] = metric.formula(period_values)
 
     all_labels = [item.label for item in line_items] + [m.label for m in derived_metrics]
