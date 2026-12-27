@@ -9,7 +9,7 @@ and keep *this* file updated with every future change, the same discipline the o
 followed.
 
 Last synced from the Claude Docs charter (`520a4d43-dd8d-4fb6-a0fb-3c3b090418e4`) at **v1.15
-(2026-12-20)**; maintained directly in this file since then (current: **v1.17, 2026-12-27**). If you change scope, ship a tier, fix a bug, or make a decision worth
+(2026-12-20)**; maintained directly in this file since then (current: **v1.18, 2026-12-27**). If you change scope, ship a tier, fix a bug, or make a decision worth
 remembering, update this file in the same commit/session — don't let it drift the way a
 second source of truth always eventually does.
 
@@ -64,7 +64,7 @@ being deleted; see Section 9 for the recommendation on what happens to it.
 **Status as of this charter:** the first working slice is built and running — `sec_edgar.py`
 looks up any ticker's CIK, fetches its XBRL company facts, and builds a table for one of the
 three statements; `app.py` is the Streamlit GUI on top of it (ticker box, statement picker,
-CSV export); an offline test suite (3 tests, at charter-creation time — now 139) verifies the
+CSV export); an offline test suite (3 tests, at charter-creation time — now 181) verifies the
 trickier parsing logic without touching the network. The owner has it running end-to-end and is
 partway through setting up Git/GitHub.
 
@@ -167,7 +167,7 @@ Section 4.
 | Total operating expenses | `CostsAndExpenses` | New |
 | Operating income | `OperatingIncomeLoss` | Built |
 | Interest income | `InvestmentIncomeInterest` | New |
-| Interest expense | `InterestExpense` (**split by the 2024 taxonomy update — see 1.12 v1.14**) | New |
+| Interest expense | `InterestExpense`, `InterestExpenseNonoperating`, `InterestExpenseOperating` (**split by the 2024 taxonomy update — see 1.12 v1.14**), `InterestExpenseDebt` (v1.18, META) | New |
 | Other income (expense), net | `NonoperatingIncomeExpense` | New |
 | Income before taxes | `IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest` | New |
 | Provision for income taxes | `IncomeTaxExpenseBenefit` | New |
@@ -409,7 +409,7 @@ checklist checkmarks plus the version-history entries in 1.12.
   1.11, Long-Term Vision, for the fuller version of this.)*
 
 **Tier 6 — Valuation Engine (Cost of Debt / Cost of Equity / WACC)** *(in progress — 6a
-shipped v1.16, 6b v1.17; 6c–6d approved 2026-12-27, not started)*
+shipped v1.16, 6b v1.17, 6c v1.18; 6d approved 2026-12-27, not started)*
 Bumped ahead of the remaining Tier 5 stretch items per the owner's priority call (v1.8,
 2026-10-23); v1.9 added the Total-debt expansion. Builds toward the comps-style valuation
 workbook the owner keeps by hand, from free data only. Approved plan (2026-12-27), one PR each:
@@ -425,16 +425,26 @@ workbook the owner keeps by hand, from free data only. Approved plan (2026-12-27
   CSV serves the same data with no signup. Helpers return decimals plus as-of dates
   (`risk_free_rate()`, `credit_spreads()`, `latest_value()`). Data layer only — the UI comes in
   6d's Valuation tab.
-- [ ] **6c — Cost of Debt:** synthetic rating from interest coverage → spread (Credit Spread
-  Sensitivity matrix: risk-free + Country Risk Premium + rating-tier OAS); Market Value of Debt
-  via a level-pay bond approximation (book debt, interest expense, assumed maturity N, at the
-  Cost of Debt rate); operating-lease capitalization from SEC's per-year
-  `LesseeOperatingLeaseLiabilityPaymentsDue*` tags. Confirm the owner's workbook assumptions (N,
-  rating table) before building.
+- [x] **6c — Cost of Debt (v1.18):** `valuation.py`, data layer only. Assumptions confirmed by
+  the owner 2026-12-27: **Damodaran's coverage → rating table** (fetched live from his NYU page,
+  cached a week, built-in January 2026 snapshot as fallback; large non-financial table by
+  default, financial-firm table selectable) and **Plan A for maturity — the company's own 10-K
+  principal maturity schedule** (`LongTermDebtMaturitiesRepaymentsOfPrincipal*`), priced as one
+  amortizing bond at the effective coupon (TTM interest / Total debt) and discounted at the Cost
+  of Debt; the "after year five" lump is spread at the year-1-to-5 pace (Damodaran's lease
+  convention, capped at 30 years) and backed out of `LongTermDebt` when untagged (KO). Plan B,
+  only with no schedule (NVDA): Damodaran's level-coupon approximation, assumed N = 5 years (a
+  placeholder). Pre-tax Kd = 10Y Treasury + CRP (default 0; 6d adds Damodaran's CRP table) +
+  the rating bucket's live ICE BofA OAS (default) or Damodaran's notch spread. Finance leases
+  added at book; operating leases capitalized as the PV of the 10-K payment schedule at Kd,
+  scaled to today's reported liability. `credit_spread_matrix()` gives the full
+  rating-by-rating sensitivity table. Cross-check: the company's own `LongTermDebtFairValue`
+  where tagged. `python valuation.py MSFT ORCL` prints the build-up.
 - [ ] **6d — Cost of Equity + WACC:** CAPM (risk-free + Beta × ERP) with a cached snapshot of
   Damodaran's ERP/CRP tables (refreshed by hand — needs `pages.stern.nyu.edu` allowed in the
   cloud environment), WACC from Market Value of Equity (Finviz Market Cap) and debt, surfaced
-  in a new **Valuation** tab.
+  in a new **Valuation** tab. (`pages.stern.nyu.edu` was allowed in the cloud environment for
+  6c, so the ERP/CRP tables can be fetched live too.)
 - [ ] Stretch, deferred — per-tranche coupon/maturity via `FilingSummary.xml` + rendered
   Financial Report tables (individual notes share dimensional tags the companyfacts API
   doesn't expose); off-balance-sheet purchase/capacity commitments.
@@ -694,12 +704,25 @@ decision gets made:
   ICE BofA series on FRED only carry ~3 years of history (FRED's licence with ICE). Live check
   2026-12-23: 10Y 5.02%; OAS AAA 47 / AA 68 / A 80 / BBB 121 / BB 208 / B 396 / CCC & lower
   1,332 bps. 9 new offline tests (`tests/test_fred_data.py`); 139 passing.
+- **v1.18** (2026-12-27) — ships **Tier 6c**, Cost of Debt (`valuation.py`; details under Tier 6
+  in 1.7). Live check, 12 companies: ORCL 4.6x coverage → A2/A, Kd 5.82%, MV of debt $128.7B
+  vs $145.4B book; T 3.2x → A3/A-, 5.82%; IBM 6.4x → A1/A+; MSFT, GOOGL, AMZN, META, NVDA, TSLA,
+  KO → AAA, 5.49% (10Y 5.02% + AAA OAS 0.47%). Schedule-priced MV tracks companies' own fair
+  value disclosures: MSFT $30.3B vs its reported $29.3B; NVDA (Plan B) $28.2B vs $29.4B; GOOGL
+  is the weakest match ($97.8B vs $114.9B — recent issuance makes TTM interest understate its
+  current coupon). **Also fixes a real Comparables bug dating to Tier 7 (v1.10):** quarterly
+  `build_statement()` results carry a TTM column, and `_ttm_sum()` summed every column — so
+  Sales, EBIT, EBITDA and Earnings were doubled and every multiple halved (MSFT TTM revenue
+  $692.9B instead of $346.4B; P/E now 24.3x, was showing ~12x). Smaller changes:
+  `InterestExpenseDebt` added to Interest expense (META's recent quarters were blank);
+  `build_statement()` now exposes per-period tag sources in `df.attrs["_sources"]`. 42 new
+  offline tests (`tests/test_valuation.py`); 181 passing.
 
 ---
 
 ## 2. Current State: What's Built
 
-As of 2026-12-27 (v1.17), in this repo:
+As of 2026-12-27 (v1.18), in this repo:
 
 - **`sec_edgar.py`** (77,598 bytes) — the data layer. `STATEMENTS` tag map covering all three
   statements per Section 1.3 above, `build_statement()` with the first-tag-wins fallback
@@ -714,12 +737,15 @@ As of 2026-12-27 (v1.17), in this repo:
 - **`fred_data.py`** (v1.17) — the FRED data layer for the Valuation Engine: risk-free rate
   and rating-bucket credit spreads, keyless, cached, no Streamlit imports. `python fred_data.py`
   prints the current values.
+- **`valuation.py`** (v1.18) — Cost of Debt: synthetic rating (Damodaran), Kd build-up, Market
+  Value of Debt from the SEC maturity schedule, capitalized operating leases. No Streamlit
+  imports; `python valuation.py MSFT` prints the build-up.
 - **`config.py`** (1,409 bytes) — reads SEC contact info from `.env`.
 - **`coverage_check.py`** (11,227 bytes) — a proactive diagnostic tool (built as part of the
   Tag Coverage work, not a numbered Tier) for checking whether a given ticker's real SEC filing
   data actually populates every field the app expects, surfacing gaps before the owner finds them
   by hand.
-- **`tests/`** — 139 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_app.py`,
+- **`tests/`** — 181 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_app.py`,
   `test_app_comparables.py`, `test_comparables.py`, `test_concurrent_comparables.py`,
   `test_coverage_check.py`, `test_dollar_units.py`, `test_error_handling.py`,
   `test_growth_chart.py`, `test_period_type.py`, `test_trend_chart.py`, `test_ttm_column.py`.
@@ -751,9 +777,9 @@ against the live repo on 2026-12-26).
 
 In priority order (re-confirmed by the owner 2026-12-27):
 
-1. **Tier 6c–6d — Valuation Engine.** 6a (v1.16) and 6b (v1.17) shipped. Next: 6c Cost of
-   Debt / Market Value of Debt / lease capitalization (confirm the owner's workbook assumptions
-   first), then 6d Cost of Equity + WACC + Valuation tab. Details in Section 1.7, Tier 6.
+1. **Tier 6d — Valuation Engine.** 6a (v1.16), 6b (v1.17) and 6c (v1.18) shipped. Next: 6d
+   Cost of Equity (CAPM with Damodaran's ERP/CRP) + WACC + the Valuation tab that surfaces
+   6b–6d. Details in Section 1.7, Tier 6.
 2. **Frontend-stack decision (Section 1.11, open question 1)** — decide before item 4's
    multipage restructure. Not blocking Tier 6, which is mostly data layer.
 3. **The shared Quarterly/TTM period-mode toggle** for Comparables Analysis (Section 1.5/Tier 3
@@ -783,6 +809,17 @@ Keep this section honest and current — it's the "don't assume, check here firs
   line by design (first-tag-wins).
 - **Resolved in v1.16:** ORCL non-current debt (was ~$122B understated); GOOG
   Maturities/sales (was never actually blank — stale note); Total debt under-inclusiveness.
+- **Cost of Debt (v1.18) limitations:** (1) AAPL stopped tagging interest expense after FY2023,
+  so it gets no coverage ratio (rated AAA by default, coupon = Kd, debt at ~book) — flagged in
+  the result's notes. (2) Ford (F) rates D2/D: its consolidated EBIT is negative over the TTM and
+  its debt uses custom tags (blank book debt) — a captive-finance company needs the
+  financial-firm table and Ford Credit separated; not attempted. (3) Maturity and lease
+  schedules only come with the 10-K, so their PV/face ratio is applied to the current balance;
+  a company that issued a lot since its last 10-K (GOOGL) gets a less precise MV, and TTM
+  interest understates a newly raised coupon. (4) Damodaran's small-company coverage table
+  isn't used (his page lists large non-financial and financial firms). (5) Plan B's assumed
+  5-year maturity is a placeholder, not researched. (6) Operating lease adjustments to EBIT
+  (adding back lease expense, Damodaran-style) aren't applied to coverage.
 - **No free source for genuine single-name daily CDS exists.** (Answered as a direct factual
   question this session, not a code gap, but worth keeping here since it'll likely come up
   again if credit-risk features get built.) Proprietary vendors (S&P Global/former IHS Markit,
@@ -794,9 +831,9 @@ Keep this section honest and current — it's the "don't assume, check here firs
   feature.
 - **Sandbox/tooling note, not a code gap:** Claude Code cloud sessions for this repo run in a
   personal environment named `financial-terminal` whose network allowlist includes
-  `data.sec.gov`, `www.sec.gov`, `fred.stlouisfed.org`, `api.stlouisfed.org` (unused so far)
-  and `finviz.com`, so live SEC and FRED checks work there. Any other host (e.g. Damodaran's `pages.stern.nyu.edu` for 6d) must be added to that
-  environment first. Cloud sessions must not send the owner's real name/email to SEC — use a
+  `data.sec.gov`, `www.sec.gov`, `fred.stlouisfed.org`, `api.stlouisfed.org` (unused so far),
+  `pages.stern.nyu.edu` (Damodaran, v1.18) and `finviz.com`, so live SEC, FRED and Damodaran
+  checks work there. Any other host must be added to that environment first. Cloud sessions must not send the owner's real name/email to SEC — use a
   generic contact string in the User-Agent for ad-hoc checks.
 
 ---
@@ -812,8 +849,8 @@ Replaces Section 1.10 items 3 and 5 for Claude Code work; everything else in 1.1
    opens a PR — without stopping for step-by-step approval.
 3. **The owner merges every PR.** Claude never pushes to or merges into `main`. Each merged PR is
    the owner's checkpoint.
-4. **Every new function gets an offline test before "done."** The suite only grows (139 at
-   v1.17).
+4. **Every new function gets an offline test before "done."** The suite only grows (181 at
+   v1.18).
 5. **PR summaries instead of teaching guides.** Each PR states what changed, why, the visible
    effect on numbers, and what live-data checks ran. A narrated `TIERx_GUIDE.md` only when the
    owner asks for one.
@@ -873,6 +910,7 @@ Financial Terminal/
 ├── config.py                    <- reads SEC contact info from .env
 ├── sec_edgar.py                  <- the data layer (no Streamlit imports)
 ├── fred_data.py                  <- FRED rates/spreads for the Valuation Engine (v1.17)
+├── valuation.py                  <- Cost of Debt: rating, Kd, MV of debt, leases (v1.18)
 ├── coverage_check.py             <- tag-coverage diagnostic tool
 ├── app.py                         <- the Streamlit GUI
 └── tests/
@@ -889,7 +927,8 @@ Financial Terminal/
     ├── test_trend_chart.py
     ├── test_ttm_column.py
     ├── test_total_debt.py
-    └── test_fred_data.py
+    ├── test_fred_data.py
+    └── test_valuation.py
 ```
 
 (Also present, not part of the app itself: `Financial Terminal Project Charter & Framework

@@ -650,6 +650,10 @@ STATEMENTS: dict[str, list[LineItem]] = {
                 # leaving the field blank.
                 "InterestExpenseNonoperating",
                 "InterestExpenseOperating",
+                # v1.18: META tags its interest on debt as
+                # InterestExpenseDebt in recent quarters (its
+                # Nonoperating tag stops at FY2025).
+                "InterestExpenseDebt",
             ],
             "duration",
             category="Non-operating & taxes",
@@ -1457,6 +1461,12 @@ def build_statement(
         index=all_labels,
     )
     df = df[sorted(df.columns, reverse=True)]  # most recent period first
+    # Which XBRL tag supplied each value, per period ({end: {label: tag}}) --
+    # the same provenance Total debt uses, kept for callers (valuation.py)
+    # that need to rerun a tag-aware formula on the finished table.
+    df.attrs[SOURCES_KEY] = {
+        end: {label: srcs[end] for label, srcs in row_sources.items() if end in srcs} for end in period_ends
+    }
 
     # A TTM (trailing-twelve-months) column, built directly from this
     # same row_data rather than a second SEC lookup. It only means
@@ -1660,6 +1670,15 @@ def _ttm_sum(df: pd.DataFrame, label: str) -> float | None:
     figure; that's a known, honest limitation, not a bug."""
     if label not in df.index:
         return None
+    # Fixed v1.18: since Tier 7 (v1.10), a quarterly Income/Cash Flow
+    # build_statement() result carries its own "TTM" column. Summing
+    # every column then counted each quarter twice (MSFT revenue came
+    # out $692.9B instead of $346.4B), doubling Comparables' Sales /
+    # EBIT / EBITDA / Earnings and halving every multiple. Use that
+    # column when it's there -- it's the same trailing-four-quarter sum.
+    if "TTM" in df.columns:
+        ttm = df.loc[label, "TTM"]
+        return None if pd.isna(ttm) else float(ttm)
     values = df.loc[label].dropna()
     if values.empty:
         return None
