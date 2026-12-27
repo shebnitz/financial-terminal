@@ -160,9 +160,19 @@ def _fake_debt(**over):
 def fake_inputs(monkeypatch):
     calls = {}
 
-    def install(market=None, debt=None):
+    def install(market=None, debt=None, beta_estimate=None):
         market = market or {"Price": 100.0, "Market Cap": 900 * B, "Beta": 1.2}
         monkeypatch.setattr(sec_edgar, "get_market_data", lambda t: market)
+
+        # Never touch Yahoo in tests. With no estimate given, the regression
+        # "fails" and build_wacc falls back to Finviz's beta.
+        def fake_estimate(ticker, years, frequency):
+            calls["beta_args"] = (ticker, years, frequency)
+            if beta_estimate is None:
+                raise valuation.beta_mod.BetaError("no prices in tests")
+            return beta_estimate
+
+        monkeypatch.setattr(valuation.beta_mod, "estimate_beta", fake_estimate)
 
         def fake_cod(ticker, **kw):
             calls["cod_kwargs"] = kw
@@ -200,7 +210,7 @@ def test_build_wacc_us_company(fake_inputs):
 def test_build_wacc_overrides_and_lease_toggle(fake_inputs):
     fake_inputs()
     w = valuation.build_wacc("fake", beta=0.9, tax_rate=0.21, include_operating_leases=False)
-    assert w.beta == 0.9 and w.beta_source == "override"
+    assert w.beta == 0.9 and w.beta_choice == "override" and w.beta_source == "your override"
     assert w.tax_rate == 0.21 and w.tax_rate_source == "override"
     assert w.market_value_of_debt == pytest.approx(85 * B)
     assert not w.includes_operating_leases

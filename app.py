@@ -19,6 +19,7 @@ would re-download data you already have.
 import pandas as pd
 import streamlit as st
 
+import beta as beta_mod
 import fred_data
 import sec_edgar
 import valuation
@@ -541,8 +542,9 @@ with tab_valuation:
     st.subheader("Valuation: Cost of Equity, Cost of Debt, WACC")
     st.caption(
         "Risk-free rate and credit spreads from FRED; synthetic rating, equity risk premium and "
-        "country risk from Aswath Damodaran's published tables; beta and market cap from Finviz; "
-        "everything else from SEC EDGAR filings."
+        "country risk from Aswath Damodaran's published tables; beta from our own regression on "
+        "Yahoo Finance prices (Finviz's shown for comparison); market cap from Finviz; everything else "
+        "from SEC EDGAR filings."
     )
 
     val_cols = st.columns(3)
@@ -560,9 +562,6 @@ with tab_valuation:
         val_leases = st.checkbox("Count capitalized operating leases as debt", value=True, key="val_leases")
         val_financial = st.checkbox("Financial-services firm (rating table)", value=False, key="val_financial")
     with val_cols[2]:
-        val_beta_override = st.checkbox("Override beta", key="val_beta_override")
-        val_beta = st.number_input("Beta", min_value=0.0, max_value=5.0, value=1.0, step=0.05,
-                                   key="val_beta", disabled=not val_beta_override)
         val_tax_override = st.checkbox("Override marginal tax rate", key="val_tax_override")
         val_tax = st.number_input("Tax rate (%)", min_value=0.0, max_value=60.0, value=25.0, step=0.5,
                                   key="val_tax", disabled=not val_tax_override)
@@ -571,6 +570,35 @@ with tab_valuation:
             min_value=1.0, max_value=30.0, value=float(valuation.DEFAULT_ASSUMED_MATURITY_YEARS), step=1.0,
             key="val_maturity",
         )
+
+    BETA_CHOICES = {
+        "Regression, Blume-adjusted": "adjusted",
+        "Regression, raw": "raw",
+        "Finviz": "finviz",
+        "Your own": "override",
+    }
+    beta_cols = st.columns([2, 1, 1, 1])
+    with beta_cols[0]:
+        val_beta_choice = st.radio(
+            "Beta used in the cost of equity", list(BETA_CHOICES), horizontal=True, key="val_beta_choice",
+            help="Regression = this company's returns vs the S&P 500 Total Return index, from Yahoo Finance "
+                 "prices. Blume-adjusted = 0.67 x raw + 0.33 (Bloomberg's adjusted beta), which pulls "
+                 "extreme betas toward 1.",
+        )
+    with beta_cols[1]:
+        val_beta_years = st.selectbox("Regression window (years)", list(beta_mod.WINDOW_YEARS),
+                                      index=list(beta_mod.WINDOW_YEARS).index(beta_mod.DEFAULT_YEARS),
+                                      key="val_beta_years")
+    with beta_cols[2]:
+        val_beta_freq = st.selectbox("Return frequency", list(beta_mod.FREQUENCIES),
+                                     index=list(beta_mod.FREQUENCIES).index(beta_mod.DEFAULT_FREQUENCY),
+                                     key="val_beta_freq",
+                                     help="5Y monthly is the convention behind Yahoo's and Finviz's betas; "
+                                          "2Y weekly is Bloomberg's default.")
+    with beta_cols[3]:
+        val_beta_own = BETA_CHOICES[val_beta_choice] == "override"
+        val_beta = st.number_input("Your beta", min_value=-1.0, max_value=5.0, value=1.0, step=0.05,
+                                   key="val_beta", disabled=not val_beta_own)
 
     run_val_clicked = st.button("Run Valuation", type="primary")
     if "val_result" not in st.session_state:
@@ -585,7 +613,10 @@ with tab_valuation:
                     st.session_state.val_result = valuation.build_wacc(
                         val_ticker,
                         country=val_country,
-                        beta=val_beta if val_beta_override else None,
+                        beta=val_beta if val_beta_own else None,
+                        beta_choice="adjusted" if val_beta_own else BETA_CHOICES[val_beta_choice],
+                        beta_years=val_beta_years,
+                        beta_frequency=val_beta_freq,
                         tax_rate=val_tax / 100 if val_tax_override else None,
                         spread_source="oas" if val_spread.startswith("ICE") else "damodaran",
                         include_operating_leases=val_leases,
@@ -609,6 +640,13 @@ with tab_valuation:
         for note in result.notes:
             st.warning(note)
 
+        st.markdown("##### Beta")
+        betas = result.beta_comparison()
+        betas["Used"] = betas["Used"].map(lambda used: "✓" if used else "")
+        betas["Value"] = betas["Value"].map(lambda v: f"{v:.2f}")
+        st.dataframe(betas[["Used", "Beta", "Value", "Detail"]], use_container_width=True, hide_index=True)
+
+        st.markdown("##### Build-up")
         build_up = result.build_up()
         display = build_up[["Section", "Item", "Source"]].copy()
         display.insert(2, "Value", [_format_valuation_value(k, v) for k, v in zip(build_up["Format"], build_up["Value"])])
