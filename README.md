@@ -16,6 +16,7 @@ getting it onto GitHub, step by step.
 financial-terminal/
 ├── app.py              <- the Streamlit GUI (the only file with UI code)
 ├── sec_edgar.py         <- the data layer: talks to SEC, builds tables
+├── fred_data.py          <- risk-free rate + credit spreads from FRED (no key needed)
 ├── config.py             <- reads your contact info from .env
 ├── tests/
 │   └── test_sec_edgar.py  <- offline tests for the tricky parsing logic
