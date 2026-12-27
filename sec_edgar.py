@@ -39,8 +39,10 @@ covers this decision.
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable
@@ -98,6 +100,15 @@ HEADERS = {"User-Agent": config.USER_AGENT}
 
 MAX_COMPARABLES_TICKERS = 10
 
+# Tier 5: how many tickers' worth of _fetch_comparable_row() calls
+# build_comparables_table() lets run at once on their own worker
+# threads. Kept modest on purpose -- _throttle_http_request() above
+# already enforces the real SEC-wide rate limit no matter how many
+# workers there are, so this cap isn't about SEC's rules so much as
+# about not spinning up more idle threads (each one just waiting its
+# turn on that shared lock) than a 10-ticker run could ever use.
+MAX_COMPARABLES_WORKERS = 4
+
 
 class SecEdgarError(Exception):
     """Raised when we can't get a clean answer back from SEC EDGAR."""
@@ -131,6 +142,37 @@ def _cache_path(key: str) -> str:
 _MAX_HTTP_ATTEMPTS = 3
 _BACKOFF_BASE_SECONDS = 2.0
 
+# Tier 5: build_comparables_table() now fires off several tickers'
+# worth of SEC/Finviz calls at once on their own worker threads (see
+# MAX_COMPARABLES_WORKERS and _fetch_comparable_row below), instead of
+# one ticker at a time. That's great for speed, but SEC's fair-access
+# guidance still asks for no more than ~10 requests/second *total* --
+# a rule about the actual request rate hitting their servers, not
+# about how many of OUR threads are involved. So every actual outbound
+# request (never a cache hit -- see _get_json) passes through this one
+# shared gate first. A single lock shared by every thread enforces one
+# minimum gap between requests regardless of which thread is making
+# them; a per-thread limiter would only cap each thread's own rate and
+# let the combined total climb right past SEC's guidance the moment a
+# second worker joined in.
+_HTTP_RATE_LOCK = threading.Lock()
+_last_http_request_at = 0.0  # time.monotonic() of the most recent real request
+_MIN_SECONDS_BETWEEN_HTTP_REQUESTS = 0.15  # ~6-7 req/sec -- comfortable headroom under SEC's ~10 req/sec
+
+
+def _throttle_http_request() -> None:
+    """Block the calling thread just long enough to keep this module's
+    TOTAL outbound request rate (across every worker thread) under
+    SEC's fair-access guidance. Called right before every real
+    requests.get() in _get_json -- never on a cache hit, since a cache
+    hit makes no request at all and costs SEC nothing."""
+    global _last_http_request_at
+    with _HTTP_RATE_LOCK:
+        wait = _MIN_SECONDS_BETWEEN_HTTP_REQUESTS - (time.monotonic() - _last_http_request_at)
+        if wait > 0:
+            time.sleep(wait)
+        _last_http_request_at = time.monotonic()
+
 
 def _get_json(url: str, cache_key: str) -> dict:
     """GET a URL as JSON, using an on-disk cache so repeated Streamlit
@@ -158,6 +200,7 @@ def _get_json(url: str, cache_key: str) -> dict:
         is_last_attempt = attempt == _MAX_HTTP_ATTEMPTS - 1
 
         try:
+            _throttle_http_request()
             resp = requests.get(url, headers=HEADERS, timeout=15)
         except requests.exceptions.RequestException as e:
             # No connection, DNS failure, timeout, ... -- not something
@@ -308,6 +351,28 @@ class LineItem:
     # this quirk -- their raw value already matches what's printed.
     # `sign=-1` flips an asset-side tag's value so what this app shows
     # matches what's actually on the filing.
+    additive: bool = True
+    # True for almost every "duration" line item: a dollar flow (revenue,
+    # expenses, cash flows) genuinely ADDS UP across sub-periods -- four
+    # quarters sum to a fiscal year, and a missing discrete quarter can
+    # be recovered by subtracting one cumulative total from the next.
+    # A weighted-average SHARE COUNT does not work this way: MSFT's own
+    # weighted average basic shares for Q1/Q2/Q3/FY are all roughly
+    # 7.43 BILLION regardless of period length (it's an average, not a
+    # running total), so "FY minus 9-month cumulative" doesn't recover
+    # a real Q4 figure -- it recovers garbage (verified against MSFT's
+    # real FY2026 data: -1,000,000 "shares"). `additive=False` tells
+    # both _quarterly_points() (skip the cumulative-chain derivation
+    # entirely for this item -- leave an undisclosed Q4 blank rather
+    # than subtract) and build_statement()'s TTM pass (skip summing
+    # four quarters into a "TTM share count", which isn't a real
+    # concept the way TTM revenue is) to treat this line item
+    # differently. EPS stays additive=True on purpose: summing four
+    # quarters' EPS into a TTM figure, and deriving an undisclosed
+    # quarter's EPS by subtracting cumulative EPS totals, are both
+    # standard, widely-used approximations in real financial data (the
+    # same ones Bloomberg/FactSet-style TTM EPS and "implied Q4 EPS"
+    # use) -- not the same hazard as a raw share count.
 
 
 STATEMENTS: dict[str, list[LineItem]] = {
@@ -382,7 +447,18 @@ STATEMENTS: dict[str, list[LineItem]] = {
         ),
         LineItem(
             "Long-term debt, current portion",
-            ["LongTermDebtCurrent"],
+            [
+                "LongTermDebtCurrent",
+                # Fallback for companies that don't use the LongTermDebtCurrent
+                # tag at all -- ORCL is the confirmed case: its real balance-sheet
+                # line is "Notes payable and other borrowings, current" ($7,199M
+                # FY2026, $7,271M FY2025), tagged NotesPayableCurrent, not
+                # LongTermDebtCurrent. Listed second on purpose, so a company that
+                # already reports LongTermDebtCurrent is completely unaffected --
+                # this only fills in a quarter/year LongTermDebtCurrent leaves
+                # blank, exactly like every other fallback tag in this file.
+                "NotesPayableCurrent",
+            ],
             "instant",
             category="Liabilities",
         ),
@@ -489,7 +565,29 @@ STATEMENTS: dict[str, list[LineItem]] = {
             category="Non-operating & taxes",
         ),
         LineItem(
-            "Interest expense", ["InterestExpense"], "duration", category="Non-operating & taxes"
+            "Interest expense",
+            [
+                "InterestExpense",
+                # The 2024 US-GAAP XBRL taxonomy update split the old
+                # single "InterestExpense" concept into two more
+                # specific ones -- InterestExpenseOperating and
+                # InterestExpenseNonoperating -- and MSFT and GOOG
+                # both adopted the split (confirmed live: MSFT's old
+                # InterestExpense tag has nothing after FY2024 Q3;
+                # GOOG's has nothing after Q1 2024). Most companies
+                # carrying ordinary interest-on-debt expense -- the
+                # cost-of-debt-relevant figure -- land in the
+                # Nonoperating variant once they switch (MSFT FY2026:
+                # $3.05B; GOOG FY2026 Q2: $1.28B, both confirmed live).
+                # InterestExpenseOperating is listed too in case some
+                # company tags it there instead -- unconfirmed, but a
+                # same-era companion concept worth trying before
+                # leaving the field blank.
+                "InterestExpenseNonoperating",
+                "InterestExpenseOperating",
+            ],
+            "duration",
+            category="Non-operating & taxes",
         ),
         LineItem(
             "Other income (expense), net",
@@ -530,6 +628,7 @@ STATEMENTS: dict[str, list[LineItem]] = {
             "duration",
             unit="shares",
             category="Per share",
+            additive=False,  # an average, not a flow -- see the field's own docstring
         ),
         LineItem(
             "Weighted avg. shares, diluted",
@@ -537,12 +636,26 @@ STATEMENTS: dict[str, list[LineItem]] = {
             "duration",
             unit="shares",
             category="Per share",
+            additive=False,  # an average, not a flow -- see the field's own docstring
         ),
     ],
     "Cash Flow Statement": [
         LineItem(
             "Depreciation and amortization",
-            ["DepreciationDepletionAndAmortization"],
+            [
+                "DepreciationDepletionAndAmortization",
+                # Neither MSFT nor GOOG uses the combined
+                # "DepreciationDepletionAndAmortization" tag at all --
+                # verified directly against both companies' real SEC
+                # data, confirmed empty for every period. Both instead
+                # tag their cash-flow-statement add-back under the
+                # plain "Depreciation" concept (MSFT: $34.3B FY2026;
+                # GOOG: $21.1B FY2025, both confirmed live from
+                # data.sec.gov). Listed second so it only fills a gap
+                # the first tag leaves, never overriding a company
+                # that's already working under the combined tag.
+                "Depreciation",
+            ],
             "duration",
             category="Operating activities",
         ),
@@ -635,6 +748,19 @@ STATEMENTS: dict[str, list[LineItem]] = {
             [
                 "ProceedsFromSaleMaturityAndCollectionsOfInvestments",
                 "ProceedsFromSaleAndMaturityOfMarketableSecurities",
+                # MSFT uses neither of the above at all (verified
+                # empty against its real SEC data) -- its actual tag
+                # is this one, confirmed live: $90.0B for FY2026 Q3's
+                # trailing-9-month cumulative alone.
+                "ProceedsFromMaturitiesPrepaymentsAndCallsOfAvailableForSaleSecurities",
+                # GOOG doesn't use any of the three tags above either.
+                # This fourth tag DOES have real GOOG data ($1.4-1.7B
+                # range), but that's suspiciously small next to GOOG's
+                # >$100B marketable-securities portfolio -- it's
+                # probably a secondary/"other investments" line, not
+                # GOOG's main maturities-and-sales figure. Still an
+                # open gap for GOOG; see TAG_COVERAGE_GUIDE.md.
+                "ProceedsFromSaleAndMaturityOfOtherInvestments",
             ],
             "duration",
             category="Investing activities",
@@ -944,7 +1070,9 @@ def _facts_for_tag(company_facts: dict, tag: str, unit: str = "USD") -> list[dic
         return []
 
 
-def _quarterly_points(entries: list[dict], kind: str, period_type: str = "quarterly") -> dict[str, dict]:
+def _quarterly_points(
+    entries: list[dict], kind: str, period_type: str = "quarterly", additive: bool = True
+) -> dict[str, dict]:
     """Reduce raw fact entries down to one value per fiscal PERIOD, keyed
     by period end date, keeping only 10-Q / 10-K filed values (skips
     restated/duplicate values from other filings when possible by
@@ -976,7 +1104,20 @@ def _quarterly_points(entries: list[dict], kind: str, period_type: str = "quarte
     unfilled rather than guessed at. This derivation is a QUARTERLY
     concept only -- in annual mode the full-year total is already
     exactly what we want, directly reported, so there's nothing to
-    derive."""
+    derive.
+
+    `additive=False` (LineItem's own flag -- see its docstring) skips
+    that second pass entirely, even in quarterly mode. Subtracting one
+    cumulative total from the next only recovers a real quarter value
+    when the underlying quantity genuinely ACCUMULATES over the fiscal
+    year (revenue, expenses, cash flows). A weighted-average share
+    count doesn't -- MSFT's FY and 9-month weighted average basic
+    shares are both ~7.43 BILLION (an average stays roughly the same
+    size no matter the window), so "FY minus 9-month" doesn't recover
+    Q4's share count, it recovers noise (verified against MSFT's real
+    FY2026 data: -1,000,000). For a non-additive item, an undisclosed
+    quarter is left unfilled here too -- same honest gap, just for a
+    different reason than "no earlier baseline exists"."""
     annual = period_type == "annual"
     # Annual totals are what a 10-K itself reports -- a 10-Q would only
     # carry one in an unusual restated/trailing disclosure, so annual
@@ -1026,31 +1167,44 @@ def _quarterly_points(entries: list[dict], kind: str, period_type: str = "quarte
         if existing is None or e["filed"] > existing["filed"]:
             by_end[end] = e
 
-    if kind == "duration" and not annual:
+    if kind == "duration" and not annual and additive:
         for start, chain in by_start.items():
             ordered_ends = sorted(chain, key=lambda end: pd.Timestamp(end))
             prev_cumulative_val = None
             for end in ordered_ends:
-                if end in by_end:
-                    # Already have a genuine standalone-quarter value
-                    # here (e.g. Q1's ~90-day entry IS the cumulative
-                    # total so far, since it's the first quarter) --
-                    # never overwrite a real reported value, but DO use
-                    # it as the next subtraction's baseline.
-                    prev_cumulative_val = by_end[end]["val"]
-                    continue
                 entry = chain[end]
-                if prev_cumulative_val is not None:
+                if end not in by_end and prev_cumulative_val is not None:
                     by_end[end] = {
                         **entry,
                         "val": entry["val"] - prev_cumulative_val,
                         "derived": True,
                     }
-                # Advance the baseline to this period's cumulative
-                # total regardless of whether we could derive a
-                # standalone value for it -- a later period in the same
-                # chain (e.g. the full year, once nine months is known)
-                # can still be derived from it even if this one couldn't.
+                # Advance the baseline using THIS CHAIN's own cumulative
+                # value -- never whatever happens to already be sitting
+                # in the shared by_end dict at this end date. The two
+                # usually agree (Q1's ~90-day entry IS the
+                # cumulative-so-far total, since it's the first quarter
+                # in the fiscal year, and it lives in both places).
+                # They DISAGREE for a company that also tags a genuine
+                # DISCRETE quarter, under a DIFFERENT start date, for
+                # the same end as this chain's cumulative entry -- MSFT
+                # does exactly this for Q2 and Q3, filing both a
+                # 6-month/9-month year-to-date cumulative fact (chained
+                # here, start = fiscal-year start) AND a separate
+                # ~90-day standalone-quarter fact (start = that
+                # quarter's own start) for the same end date. Pulling
+                # the baseline from by_end there would silently swap in
+                # that single quarter's value where a year-to-date
+                # cumulative total belongs, corrupting every
+                # subtraction after it -- verified against MSFT's own
+                # real FY2026 Q4 derivation, which came out roughly
+                # 2.8x too high (summing in a bogus ~$249B instead of
+                # the real ~$90B) before this fix. by_end still never
+                # gets overwritten by a less-trustworthy derived value
+                # (the `end not in by_end` guard above is unchanged);
+                # this chain just has to track its OWN running total
+                # independently of whatever a different chain wrote
+                # there.
                 prev_cumulative_val = entry["val"]
 
     return by_end
@@ -1097,7 +1251,7 @@ def build_statement(
         points: dict[str, dict] = {}
         for tag in item.tags:
             entries = _facts_for_tag(company_facts, tag, unit=item.unit)
-            tag_points = _quarterly_points(entries, item.kind, period_type=period_type)
+            tag_points = _quarterly_points(entries, item.kind, period_type=period_type, additive=item.additive)
             for end, point in tag_points.items():
                 points.setdefault(end, point)
         row_data[item.label] = {end: point["val"] * item.sign for end, point in points.items()}
@@ -1144,6 +1298,60 @@ def build_statement(
         index=all_labels,
     )
     df = df[sorted(df.columns, reverse=True)]  # most recent period first
+
+    # A TTM (trailing-twelve-months) column, built directly from this
+    # same row_data rather than a second SEC lookup. It only means
+    # something for a duration/flow statement -- Balance Sheet is a
+    # point-in-time snapshot, so there's no more "TTM Total assets"
+    # than there's a TTM bank balance -- and only in quarterly mode,
+    # since a column in annual mode is already a full fiscal year.
+    # Unlike period_ends above (capped at n_periods, whatever the
+    # "how many periods to show" slider asked for), the TTM window
+    # always means the four most recent quarters SEC has actually
+    # reported, pulled from the full all_period_ends set -- a user
+    # viewing only the latest single quarter still gets a real
+    # trailing-four-quarter TTM, not a degenerate one-quarter "sum".
+    # Like _ttm_sum() in the Comparables Analysis section below, a
+    # company with fewer than four quarters of history (a recent IPO,
+    # or a tag-coverage gap) sums whatever it has rather than padding
+    # the rest with a guess -- an honest partial TTM, not a wrong full
+    # one. Corrected 2026-11-01: this comment used to claim a company
+    # whose latest filing is annual-only (no 10-Q filed yet for that
+    # fiscal year -- see _company_period_is_annual_only, used for
+    # Comparables Analysis' star-marking) would get summed into TTM as
+    # a bogus 15-month figure. Checked directly against the actual
+    # code (_quarterly_points): that scenario has no earlier cumulative
+    # baseline to derive a quarter from, so it produces no entry at
+    # all for that period, not an inflated one -- it just drops out of
+    # this sum like any other missing quarter, honestly.
+    if statement in ("Income Statement", "Cash Flow Statement") and period_type == "quarterly":
+        ttm_ends = sorted(all_period_ends, reverse=True)[:4]
+        if ttm_ends:
+            for item in line_items:
+                if not item.additive:
+                    # A weighted-average share count isn't a flow --
+                    # summing four quarters of it doesn't produce a
+                    # meaningful "TTM share count" the way it does for
+                    # TTM revenue (see LineItem.additive's docstring),
+                    # so this row simply gets no TTM value at all.
+                    continue
+                values = [v for v in (row_data[item.label].get(end) for end in ttm_ends) if v is not None]
+                row_data[item.label]["TTM"] = sum(values) if values else None
+            # Derived metrics are recomputed from the TTM-SUMMED raw
+            # inputs, never summed themselves -- a margin is a ratio,
+            # so "TTM Operating margin %" has to be TTM Operating
+            # income / TTM Total revenue, not an average of four
+            # quarterly margins (a subtly different, less meaningful
+            # number). Same metric-formula, same DERIVED_METRICS
+            # order as the per-period loop above, just fed TTM sums
+            # instead of one period's raw values.
+            for metric in derived_metrics:
+                period_values = {
+                    label: values.get("TTM") for label, values in row_data.items() if label != metric.label
+                }
+                row_data[metric.label]["TTM"] = metric.formula(period_values)
+            df.insert(0, "TTM", [row_data[label].get("TTM") for label in all_labels])
+
     return df
 
 
@@ -1155,6 +1363,27 @@ def field_formats(statement: str) -> dict[str, str]:
     formats = {item.label: "dollar" for item in STATEMENTS.get(statement, [])}
     formats.update({metric.label: metric.fmt for metric in DERIVED_METRICS.get(statement, [])})
     return formats
+
+
+def field_units(statement: str) -> dict[str, str]:
+    """Maps every row label build_statement(statement, ...) can produce
+    to its underlying unit -- 'USD', 'USD/shares', or 'shares' (see
+    LineItem.unit above). app.py uses this alongside field_formats() so
+    a $mm/$bn display toggle (Tier 5) only rescales genuine dollar
+    AMOUNTS: field_formats() tags EPS and share counts 'dollar' too
+    (it only distinguishes dollar/pct/ratio, nothing about what's
+    actually being counted), and dividing EPS or a share count by a
+    million would be meaningless -- EPS is dollars PER SHARE, and a
+    share count isn't a dollar figure at all."""
+    units = {item.label: item.unit for item in STATEMENTS.get(statement, [])}
+    # DerivedMetric has no `unit` field -- every derived metric in this
+    # codebase is either a plain USD amount (Free cash flow, Total
+    # debt, ...) or already tagged fmt="pct"/"ratio" in field_formats(),
+    # which app.py skips scaling for regardless of what this function
+    # says -- so "USD" is a safe default for the rest.
+    for metric in DERIVED_METRICS.get(statement, []):
+        units.setdefault(metric.label, "USD")
+    return units
 
 
 def company_name(cik: str) -> str:
@@ -1294,6 +1523,70 @@ def comparables_field_formats() -> dict[str, str]:
     return formats
 
 
+def _fetch_comparable_row(ticker: str) -> tuple[str, dict[str, float | None]]:
+    """One ticker's worth of build_comparables_table() work, boiled
+    down to the (display name, row dict) pair that goes straight into
+    its `rows` dict -- every SEC EDGAR lookup plus the one Finviz call
+    for a single company. Split out into its own function (Tier 5) so
+    build_comparables_table() can run one of these per ticker on its
+    own worker thread instead of one ticker at a time: ticker #2's
+    network round trips don't have to wait for ticker #1's to finish
+    before even starting. Raises the exact same SecEdgarError /
+    MarketDataError / generic Exception it always did when something
+    goes wrong for this one ticker -- build_comparables_table() is
+    what catches that and turns it into one more entry in its `errors`
+    dict, same as before this was split out."""
+    cik = get_cik_for_ticker(ticker)
+    name = company_name(cik) or ticker
+    if _company_period_is_annual_only(cik):
+        name = f"{name} *"
+
+    income_df = build_statement(cik, "Income Statement", n_periods=4)
+    cash_flow_df = build_statement(cik, "Cash Flow Statement", n_periods=4)
+    balance_df = build_statement(cik, "Balance Sheet", n_periods=1)
+
+    sales = _ttm_sum(income_df, "Total revenue")
+    ebit = _ttm_sum(income_df, "Operating income")
+    earnings = _ttm_sum(income_df, "Net income")
+    d_and_a = _ttm_sum(cash_flow_df, "Depreciation and amortization")
+    ebitda = ebit + d_and_a if ebit is not None and d_and_a is not None else None
+
+    latest_bs_col = balance_df.columns[0] if len(balance_df.columns) else None
+    total_debt = balance_df.loc["Total debt", latest_bs_col] if latest_bs_col is not None else None
+    cash = (
+        balance_df.loc["Cash and cash equivalents", latest_bs_col]
+        if latest_bs_col is not None
+        else None
+    )
+    if pd.isnull(total_debt):
+        total_debt = None
+    if pd.isnull(cash):
+        cash = None
+
+    market = get_market_data(ticker)
+    price = market.get("Price")
+    market_cap = market.get("Market Cap")
+    beta = market.get("Beta")
+
+    ev = market_cap + (total_debt or 0.0) - (cash or 0.0) if market_cap is not None else None
+
+    row = {
+        "Price": price,
+        "Market Cap": market_cap,
+        "EV": ev,
+        "Sales": sales,
+        "EBITDA": ebitda,
+        "EBIT": ebit,
+        "Earnings": earnings,
+        "Beta": beta,
+        "EV/Sales": _safe_div(ev, sales),
+        "EV/EBITDA": _safe_div(ev, ebitda),
+        "EV/EBIT": _safe_div(ev, ebit),
+        "P/E": _safe_div(market_cap, earnings),
+    }
+    return name, row
+
+
 def build_comparables_table(tickers: list[str]) -> tuple[pd.DataFrame, dict[str, str]]:
     """The Comparables Analysis table: Price / Market Cap / EV / Sales /
     EBITDA / EBIT / Earnings / Beta / EV-Sales / EV-EBITDA / EV-EBIT /
@@ -1328,11 +1621,23 @@ def build_comparables_table(tickers: list[str]) -> tuple[pd.DataFrame, dict[str,
       balance-sheet snapshot (Total debt, Cash) is as of that fiscal
       year-end, possibly a quarter or two stale.
 
+    Tier 5: each ticker's lookups (_fetch_comparable_row) now run
+    concurrently on their own worker thread (up to
+    MAX_COMPARABLES_WORKERS at once) via concurrent.futures, rather
+    than one ticker at a time -- a 10-ticker run no longer takes
+    roughly ten times as long as a 1-ticker one. _throttle_http_request
+    (see the HTTP plumbing near the top of this file) keeps the actual
+    request rate to SEC under their fair-access guidance no matter how
+    many workers are running at once.
+
     Returns (dataframe, errors) -- errors maps any ticker that failed
     (bad symbol, no SEC data, a Finviz lookup failure, ...) to a plain
     -English reason, with that ticker simply left out of the table
     rather than failing the whole request. One bad ticker in a list of
-    ten should never cost you the other nine.
+    ten should never cost you the other nine -- and that's still true
+    now that they're all running at once: each worker thread's
+    exception is caught and isolated on its own, same as the old
+    sequential loop did one ticker at a time.
     """
     tickers = [t.strip().upper() for t in tickers if t.strip()]
     if len(tickers) > MAX_COMPARABLES_TICKERS:
@@ -1344,60 +1649,30 @@ def build_comparables_table(tickers: list[str]) -> tuple[pd.DataFrame, dict[str,
     rows: dict[str, dict[str, float | None]] = {}
     errors: dict[str, str] = {}
 
-    for ticker in tickers:
-        try:
-            cik = get_cik_for_ticker(ticker)
-            name = company_name(cik) or ticker
-            if _company_period_is_annual_only(cik):
-                name = f"{name} *"
+    if tickers:
+        successes: dict[str, tuple[str, dict[str, float | None]]] = {}
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=min(MAX_COMPARABLES_WORKERS, len(tickers))
+        ) as executor:
+            future_to_ticker = {executor.submit(_fetch_comparable_row, t): t for t in tickers}
+            for future in concurrent.futures.as_completed(future_to_ticker):
+                ticker = future_to_ticker[future]
+                try:
+                    successes[ticker] = future.result()
+                except (SecEdgarError, MarketDataError) as e:
+                    errors[ticker] = str(e)
+                except Exception as e:  # noqa: BLE001 -- last-resort isolation, see docstring above
+                    errors[ticker] = f"Unexpected error: {e}"
 
-            income_df = build_statement(cik, "Income Statement", n_periods=4)
-            cash_flow_df = build_statement(cik, "Cash Flow Statement", n_periods=4)
-            balance_df = build_statement(cik, "Balance Sheet", n_periods=1)
-
-            sales = _ttm_sum(income_df, "Total revenue")
-            ebit = _ttm_sum(income_df, "Operating income")
-            earnings = _ttm_sum(income_df, "Net income")
-            d_and_a = _ttm_sum(cash_flow_df, "Depreciation and amortization")
-            ebitda = ebit + d_and_a if ebit is not None and d_and_a is not None else None
-
-            latest_bs_col = balance_df.columns[0] if len(balance_df.columns) else None
-            total_debt = balance_df.loc["Total debt", latest_bs_col] if latest_bs_col is not None else None
-            cash = (
-                balance_df.loc["Cash and cash equivalents", latest_bs_col]
-                if latest_bs_col is not None
-                else None
-            )
-            if pd.isnull(total_debt):
-                total_debt = None
-            if pd.isnull(cash):
-                cash = None
-
-            market = get_market_data(ticker)
-            price = market.get("Price")
-            market_cap = market.get("Market Cap")
-            beta = market.get("Beta")
-
-            ev = market_cap + (total_debt or 0.0) - (cash or 0.0) if market_cap is not None else None
-
-            rows[name] = {
-                "Price": price,
-                "Market Cap": market_cap,
-                "EV": ev,
-                "Sales": sales,
-                "EBITDA": ebitda,
-                "EBIT": ebit,
-                "Earnings": earnings,
-                "Beta": beta,
-                "EV/Sales": _safe_div(ev, sales),
-                "EV/EBITDA": _safe_div(ev, ebitda),
-                "EV/EBIT": _safe_div(ev, ebit),
-                "P/E": _safe_div(market_cap, earnings),
-            }
-        except (SecEdgarError, MarketDataError) as e:
-            errors[ticker] = str(e)
-        except Exception as e:  # noqa: BLE001 -- last-resort isolation, see docstring above
-            errors[ticker] = f"Unexpected error: {e}"
+        # Rebuild in the order tickers were typed in, not completion
+        # order -- which company's SEC/Finviz calls happen to finish
+        # first on a given run has nothing to do with what order the
+        # user wants to see them in, and the old sequential loop
+        # always produced input order.
+        for ticker in tickers:
+            if ticker in successes:
+                name, row = successes[ticker]
+                rows[name] = row
 
     df = pd.DataFrame.from_dict(rows, orient="index", columns=COMPARABLES_COLUMNS)
 

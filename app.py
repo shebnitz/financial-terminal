@@ -38,6 +38,58 @@ def _checkbox_key(statement: str, label: str) -> str:
     return f"chk__{statement}__{label}"
 
 
+def _trend_series(df: pd.DataFrame, label: str, is_dollar_amount: bool, dollar_divisor: float) -> pd.Series:
+    """The values to hand st.line_chart() for one row of df (Tier 5's
+    trend chart) -- a plain function, not a Streamlit widget, so it can
+    be unit-tested directly without AppTest.
+
+    Three things build_statement()'s df needs fixing up before it's
+    chart-ready: its columns are sorted NEWEST period first (right for
+    a table, backwards for a left-to-right trend line); missing
+    periods are NaN gaps that would otherwise draw as a break straight
+    through zero; and a "TTM" column (Tier 7), when the statement has
+    one, isn't a real point in time at all -- it's a trailing-twelve-
+    months SUMMARY of the other columns, so charting it as if it were
+    the newest period would draw a misleading extra point that looks
+    like "what comes after the latest quarter" rather than what it
+    actually is. `is_dollar_amount`/`dollar_divisor` mirror
+    format_value()'s own scaling exactly, so the chart's y-axis always
+    agrees with whatever the table above it is showing -- not raw
+    dollars while the table says millions.
+    """
+    series = df.loc[label].drop(labels=["TTM"], errors="ignore").sort_index()  # oldest period first, no TTM
+    if is_dollar_amount:
+        series = series / dollar_divisor
+    return series.dropna()
+
+
+def _growth_series(df: pd.DataFrame, label: str, periods_back: int) -> pd.Series:
+    """The percent-change series for one row of df -- Tier 8's "Growth
+    %" chart view, the toggle Kevin asked for after seeing a Bloomberg-
+    style chart that plotted YoY growth alongside the dollar amount.
+    `periods_back` is 1 for QoQ (one quarter back) or 4 for YoY (four
+    quarters back, i.e. the same quarter a year ago) in quarterly mode;
+    app.py always passes 1 in Annual mode, where each column is
+    already a full fiscal year, so "one period back" already means
+    "one year ago" and a separate QoQ/YoY choice doesn't apply.
+
+    Works from the RAW, unscaled values -- a percent change is scale-
+    invariant ($ millions vs. $ billions gives the identical ratio), so
+    unlike _trend_series() there's no dollar_divisor to apply. Same
+    TTM-exclusion and chronological sort as _trend_series(), since
+    "TTM" isn't a real period to compare against either.
+
+    One honest limitation, the same trade-off _ttm_sum() already
+    accepts in sec_edgar.py: this compares POSITIONS in the available
+    series, not calendar-aligned periods. If SEC is missing a quarter
+    in the middle of the data (a tag-coverage gap), "4 positions back"
+    quietly stops meaning "four quarters ago" and starts meaning "four
+    REPORTED periods ago" -- a different, unflagged calendar span.
+    """
+    series = df.loc[label].drop(labels=["TTM"], errors="ignore").sort_index()  # oldest period first, no TTM
+    return series.pct_change(periods=periods_back).dropna()
+
+
 def _apply_preset():
     """Runs as the Preset selectbox's on_change callback -- which
     Streamlit calls BEFORE it reruns the script and redraws the
@@ -98,6 +150,21 @@ with st.sidebar:
     period_type = "annual" if period_type_choice.startswith("Annual") else "quarterly"
     n_periods_label = "How many recent fiscal years?" if period_type == "annual" else "How many recent quarters?"
     n_periods = st.slider(n_periods_label, min_value=1, max_value=8, value=4)
+
+    # Tier 5: $ millions vs. $ billions -- purely a DISPLAY/export scale,
+    # not a different SEC query (unlike Period type above, this never
+    # touches sec_edgar.build_statement() at all). Every dollar AMOUNT
+    # gets divided by the chosen number before formatting -- but not
+    # every "dollar"-formatted row: EPS and share counts are tagged
+    # 'dollar'/'dollar'-ish by field_formats() too, yet dividing EPS by
+    # a million makes no sense (it's dollars PER SHARE already), so
+    # sec_edgar.field_units() is what tells format_value() which rows
+    # are actual USD amounts vs. everything else that just happens to
+    # not be a percent or a ratio.
+    dollar_unit_choice = st.radio(
+        "Dollar units", ["$ millions", "$ billions"], horizontal=True, key="dollar_unit_choice"
+    )
+    dollar_divisor = 1_000_000 if dollar_unit_choice == "$ millions" else 1_000_000_000
 
     st.header("Fields to show")
     if "preset_choice" not in st.session_state:
@@ -202,6 +269,14 @@ with tab_single:
         # statements without re-fetching, those would disagree and every
         # format would silently fall back to "dollar".
         formats = sec_edgar.field_formats(shown_statement)
+        units = sec_edgar.field_units(shown_statement)
+
+        def _is_dollar_amount(label: str) -> bool:
+            # "dollar"-formatted AND actually denominated in whole USD --
+            # excludes EPS ("USD/shares") and share counts ("shares"),
+            # which field_formats() also tags "dollar" (it only knows
+            # dollar/pct/ratio) but which $mm/$bn scaling would distort.
+            return formats.get(label, "dollar") == "dollar" and units.get(label) == "USD"
 
         def format_value(label: str, v: float) -> str:
             if pd.isnull(v):
@@ -211,12 +286,29 @@ with tab_single:
                 return f"{v:.1%}"
             if kind == "ratio":
                 return f"{v:.2f}"
-            return f"{v:,.0f}"
+            if _is_dollar_amount(label):
+                v = v / dollar_divisor
+                # Billions warrants a decimal place (450.0 vs. 449.6 is
+                # a real difference at that scale) -- millions doesn't,
+                # matching the whole-number convention Comparables
+                # Analysis already uses.
+                return f"{v:,.1f}" if dollar_divisor == 1_000_000_000 else f"{v:,.0f}"
+            if units.get(label) == "USD/shares":
+                # EPS -- never touched by the $mm/$bn toggle (wrong
+                # unit for that), but it still needs real decimal
+                # places: formatting it like a whole-dollar amount
+                # (the old, pre-Tier-5 behavior for EVERY "dollar"-kind
+                # row) rounds $0.62 to "1", silently destroying EPS.
+                return f"{v:,.2f}"
+            return f"{v:,.0f}"  # share counts, and anything else plain
 
         display_df = df.astype(object)
         for label in display_df.index:
             for col in display_df.columns:
                 display_df.loc[label, col] = format_value(label, df.loc[label, col])
+
+        dollar_unit_word = "millions" if dollar_divisor == 1_000_000 else "billions"
+        st.caption(f"$ in {dollar_unit_word}, except per-share figures and ratios.")
 
         # Which rows to show/export comes from field_toggles for
         # shown_statement -- the durable record, not a live checkbox
@@ -232,13 +324,96 @@ with tab_single:
         else:
             st.dataframe(display_df.loc[selected_rows], use_container_width=True)
 
-            csv_bytes = df.loc[selected_rows].to_csv().encode("utf-8")
+            # The export matches the screen -- same $mm/$bn scale --
+            # rather than always being raw dollars, since the whole
+            # point of the toggle is picking the scale you want to work
+            # with. Unlike display_df above, this stays numeric (not
+            # string-formatted) so the CSV is still usable for further
+            # math, not just reading.
+            export_df = df.loc[selected_rows].copy()
+            for label in export_df.index:
+                if _is_dollar_amount(label):
+                    export_df.loc[label] = export_df.loc[label] / dollar_divisor
+
+            csv_bytes = export_df.to_csv().encode("utf-8")
             st.download_button(
-                label="Export selected rows to CSV",
+                label=f"Export selected rows to CSV (${dollar_unit_word})",
                 data=csv_bytes,
-                file_name=f"{st.session_state.ticker}_{shown_statement.replace(' ', '_').lower()}.csv",
+                file_name=f"{st.session_state.ticker}_{shown_statement.replace(' ', '_').lower()}_{dollar_unit_word}.csv",
                 mime="text/csv",
             )
+
+        # Tier 5: a simple trend chart for ONE metric at a time, picked
+        # independently of the field checkboxes above -- charting is an
+        # exploratory look, not an export selection, so it offers every
+        # row build_statement() returned for this statement, not just
+        # the ones currently checked. Keyed per-statement (same reason
+        # the checkboxes are) so switching statements doesn't try to
+        # reuse a metric name that statement doesn't have.
+        st.subheader("Trend")
+        trend_metric = st.selectbox(
+            "Metric to chart", df.index.tolist(), key=f"trend_metric__{shown_statement}"
+        )
+
+        # Tier 8: a "Growth %" view alongside the plain "Value" view,
+        # toggled rather than always-on -- Kevin's own words were
+        # "growth rate is just as important as the dollar amount...
+        # add it as a toggle-able option, not standard in every chart".
+        # QoQ vs. YoY only makes sense as a separate choice in
+        # Quarterly mode; in Annual mode every column IS already a
+        # full fiscal year, so "one period back" already means "one
+        # year ago" and there's nothing for a QoQ/YoY picker to do.
+        chart_view = st.radio(
+            "Chart view", ["Value", "Growth %"], horizontal=True, key=f"trend_view__{shown_statement}"
+        )
+        growth_basis = None
+        if chart_view == "Growth %":
+            if shown_period_type == "annual":
+                growth_basis = "YoY"
+                periods_back = 1
+            else:
+                growth_basis = st.radio(
+                    "Growth basis", ["QoQ", "YoY"], horizontal=True, key=f"trend_growth_basis__{shown_statement}"
+                )
+                periods_back = 1 if growth_basis == "QoQ" else 4
+            trend_data = _growth_series(df, trend_metric, periods_back)
+        else:
+            trend_data = _trend_series(df, trend_metric, _is_dollar_amount(trend_metric), dollar_divisor)
+
+        if trend_data.empty:
+            if chart_view == "Growth %":
+                # A likely, non-obvious cause: fewer periods are
+                # fetched (the "How many recent quarters?" slider)
+                # than YoY needs to find even one prior-year quarter
+                # to compare against -- worth calling out explicitly
+                # rather than leaving it at a generic "no data".
+                non_ttm_periods = len([c for c in df.columns if c != "TTM"])
+                if growth_basis == "YoY" and non_ttm_periods <= periods_back:
+                    st.caption(
+                        f"No YoY growth to chart for {trend_metric} -- that needs at least "
+                        f"{periods_back + 1} quarters fetched to find even one same-quarter-last-year "
+                        f"comparison. Try raising \"How many recent quarters?\" in the sidebar."
+                    )
+                else:
+                    st.caption(
+                        f"No {growth_basis} growth to chart for {trend_metric} -- every "
+                        f"period-over-period comparison came back empty."
+                    )
+            else:
+                st.caption(f"No data to chart for {trend_metric} -- every period came back empty.")
+        else:
+            st.line_chart(trend_data)
+            if chart_view == "Growth %":
+                st.caption(
+                    f"{growth_basis} percent change in {trend_metric}'s own value, period to "
+                    f"period -- not a percentage-point change, even for a row already shown as "
+                    f"a percent (e.g. a margin going from 20% to 25% shows here as +25% growth, "
+                    f"not +5)."
+                )
+            elif _is_dollar_amount(trend_metric):
+                st.caption(f"$ in {dollar_unit_word}.")
+            elif formats.get(trend_metric, "dollar") == "pct":
+                st.caption("Shown as a fraction (0.30 = 30%), not a percent -- matplotlib/Vega axes don't know about format_value()'s %-string formatting.")
     else:
         st.info("Enter a ticker in the sidebar and click **Fetch data** to get started. Try META, AAPL, or MSFT.")
 
@@ -272,19 +447,23 @@ with tab_comparables:
         elif not requested_tickers:
             st.error("Enter at least one ticker.")
         else:
-            # Sequential fetch with a progress bar -- each ticker means
-            # several SEC EDGAR calls plus one Finviz lookup, so this can
-            # take a few seconds per ticker; the progress bar is here so
-            # ten tickers doesn't look like the app has frozen.
+            # Concurrent fetch (Tier 5) with a progress bar -- each ticker
+            # still means several SEC EDGAR calls plus one Finviz lookup,
+            # but build_comparables_table() now runs several tickers' worth
+            # of those calls at once on their own worker threads instead of
+            # one ticker at a time, so a ten-ticker run is much closer to
+            # one ticker's own time than ten times it.
             progress = st.progress(0.0, text="Starting...")
             comps_df, comps_errors = None, {}
             try:
-                # build_comparables_table() itself is sequential internally,
-                # so we can't show live per-ticker progress from inside it
-                # without restructuring it to a generator -- for now the bar
-                # advances in two steps (start, done) rather than per-ticker.
-                # A per-ticker progress callback is a reasonable follow-up if
-                # ten-ticker runs feel slow enough to want finer feedback.
+                # The bar still only advances in two steps (start, done)
+                # rather than per-ticker -- now BECAUSE of the concurrency,
+                # not despite it: Streamlit widgets aren't safe to update
+                # from a worker thread, so a real per-ticker bar would need
+                # the worker threads reporting progress back through a
+                # thread-safe queue the main thread polls, rather than a
+                # simple callback. Not worth the added complexity unless
+                # ten-ticker runs still feel slow enough to want it.
                 progress.progress(0.2, text=f"Looking up {len(requested_tickers)} tickers...")
                 comps_df, comps_errors = sec_edgar.build_comparables_table(requested_tickers)
                 progress.progress(1.0, text="Done.")

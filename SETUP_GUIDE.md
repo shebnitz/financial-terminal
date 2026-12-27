@@ -87,8 +87,8 @@ instead, which is the whole point).
 
 **You'll know it worked when** your terminal prompt gets a `(.venv)`
 prefix. If PowerShell refuses with a script-execution error, run
-`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, answer yes,
-then retry the activate command.
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, answer yes if asked,
+then retry the activate command. (It did run silent in background when I did it, no y/n needed)
 
 You'll need to run this activate command once per new terminal session
 (VS Code will often offer to do it for you automatically -- accept

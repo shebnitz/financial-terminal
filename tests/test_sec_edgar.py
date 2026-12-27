@@ -321,6 +321,33 @@ def test_field_formats_cover_every_row(monkeypatch):
     assert sec_edgar.field_formats("Balance Sheet")["Total assets"] == "dollar"
 
 
+def test_field_units_cover_every_row_and_flag_per_share_and_share_counts(monkeypatch):
+    monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: FAKE_FACTS)
+    for statement in sec_edgar.STATEMENTS:
+        df = sec_edgar.build_statement("0000000000", statement, n_periods=1)
+        units = sec_edgar.field_units(statement)
+        # Every row build_statement() can produce must have a unit hint,
+        # or app.py's $mm/$bn scaling (Tier 5) would KeyError on it.
+        assert set(df.index) <= set(units.keys())
+
+    # The whole point of field_units() existing separately from
+    # field_formats(): EPS and share counts are both tagged "dollar" by
+    # field_formats() (it only knows dollar/pct/ratio), but they are NOT
+    # plain USD amounts -- dividing either by a million would be wrong.
+    income_units = sec_edgar.field_units("Income Statement")
+    assert income_units["EPS, basic"] == "USD/shares"
+    assert income_units["EPS, diluted"] == "USD/shares"
+    assert income_units["Weighted avg. shares, basic"] == "shares"
+    assert income_units["Total revenue"] == "USD"
+
+    # Derived metrics (no `unit` field of their own) default to "USD"
+    # -- correct for the dollar-amount ones (Free cash flow, Total
+    # debt); the pct/ratio ones are skipped by app.py on fmt alone, so
+    # defaulting them to "USD" here too is harmless.
+    assert sec_edgar.field_units("Cash Flow Statement")["Free cash flow"] == "USD"
+    assert sec_edgar.field_units("Balance Sheet")["Total debt"] == "USD"
+
+
 # ---------------------------------------------------------------------------
 # Field toggle & preset system (Tier 2)
 # ---------------------------------------------------------------------------
@@ -432,6 +459,91 @@ def test_quarterly_points_never_overwrites_a_genuine_quarter_with_a_derived_one(
     assert "derived" not in points["2026-06-30"]
 
 
+def test_quarterly_points_additive_false_skips_cumulative_derivation_for_averages():
+    # Kevin's own follow-up question: the FY-minus-9-month derivation
+    # that correctly recovers an undisclosed Q4 for a DOLLAR flow (see
+    # the colliding-discrete-quarter test above) is the WRONG operation
+    # for a weighted-average share count -- it's an average, not a
+    # running total, so subtracting cumulative totals doesn't recover
+    # a real quarter value at all. Reproduced with MSFT's own real
+    # FY2026 WeightedAverageNumberOfSharesOutstandingBasic facts: FY
+    # and 9-month cumulative are both ~7.43 BILLION (nearly identical,
+    # since an average stays roughly the same size regardless of the
+    # window), so "FY minus 9-month" would derive to -1,000,000 -- a
+    # nonsense negative share count -- if additive=True let it try.
+    # additive=False (the default for these two LineItems; see
+    # LineItem.additive's docstring) skips the derivation outright, so
+    # the undisclosed quarter is correctly left blank instead.
+    entries = [
+        _duration("2025-07-01", "2025-09-30", 7_433_000_000, form="10-Q"),  # Q1 discrete
+        _duration("2025-07-01", "2025-12-31", 7_432_000_000, form="10-Q"),  # H1 cumulative
+        _duration("2025-10-01", "2025-12-31", 7_431_000_000, form="10-Q"),  # Q2 discrete
+        _duration("2025-07-01", "2026-03-31", 7_430_000_000, form="10-Q"),  # 9mo cumulative
+        _duration("2026-01-01", "2026-03-31", 7_426_000_000, form="10-Q"),  # Q3 discrete
+        _duration("2025-07-01", "2026-06-30", 7_429_000_000, form="10-K"),  # FY total
+    ]
+    additive_false_points = sec_edgar._quarterly_points(entries, "duration", additive=False)
+    assert "2026-06-30" not in additive_false_points  # correctly left blank, not -1,000,000
+
+    # Confirm the OLD behavior really was that bad, so this isn't a
+    # test that would have passed either way:
+    additive_true_points = sec_edgar._quarterly_points(entries, "duration", additive=True)
+    assert additive_true_points["2026-06-30"]["val"] == -1_000_000
+
+
+def test_build_statement_weighted_avg_shares_has_no_derived_q4_and_no_ttm(monkeypatch):
+    # The same thing one level up, through build_statement() -- this is
+    # what Kevin would actually see on screen. "Weighted avg. shares,
+    # basic" should show its three genuine discrete quarters, a blank
+    # (not a nonsense negative number) for the undisclosed 6/30
+    # quarter, and no TTM value at all (summing four quarters of a
+    # share count isn't a real concept the way TTM revenue is).
+    # "Total revenue" alongside it, an ordinary additive dollar flow,
+    # is completely unaffected -- still gets its derived Q4 and its TTM.
+    msft_shaped_facts = {
+        "entityName": "Fiscal June Corp",
+        "facts": {
+            "us-gaap": {
+                "RevenueFromContractWithCustomerExcludingAssessedTax": {
+                    "units": {
+                        "USD": [
+                            _duration("2025-07-01", "2025-09-30", 77_673_000_000, form="10-Q"),
+                            _duration("2025-07-01", "2025-12-31", 158_946_000_000, form="10-Q"),
+                            _duration("2025-10-01", "2025-12-31", 81_273_000_000, form="10-Q"),
+                            _duration("2025-07-01", "2026-03-31", 241_832_000_000, form="10-Q"),
+                            _duration("2026-01-01", "2026-03-31", 82_886_000_000, form="10-Q"),
+                            _duration("2025-07-01", "2026-06-30", 331_839_000_000, form="10-K"),
+                        ]
+                    }
+                },
+                "WeightedAverageNumberOfSharesOutstandingBasic": {
+                    "units": {
+                        "shares": [
+                            _duration("2025-07-01", "2025-09-30", 7_433_000_000, form="10-Q"),
+                            _duration("2025-07-01", "2025-12-31", 7_432_000_000, form="10-Q"),
+                            _duration("2025-10-01", "2025-12-31", 7_431_000_000, form="10-Q"),
+                            _duration("2025-07-01", "2026-03-31", 7_430_000_000, form="10-Q"),
+                            _duration("2026-01-01", "2026-03-31", 7_426_000_000, form="10-Q"),
+                            _duration("2025-07-01", "2026-06-30", 7_429_000_000, form="10-K"),
+                        ]
+                    }
+                },
+            }
+        },
+    }
+    monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: msft_shaped_facts)
+    df = sec_edgar.build_statement("0000000000", "Income Statement", n_periods=4)
+
+    assert df.loc["Weighted avg. shares, basic", "2025-09-30"] == 7_433_000_000
+    assert df.loc["Weighted avg. shares, basic", "2025-12-31"] == 7_431_000_000
+    assert df.loc["Weighted avg. shares, basic", "2026-03-31"] == 7_426_000_000
+    assert pd.isna(df.loc["Weighted avg. shares, basic", "2026-06-30"])  # no bogus negative figure
+    assert pd.isna(df.loc["Weighted avg. shares, basic", "TTM"])  # no "TTM share count" either
+
+    assert df.loc["Total revenue", "2026-06-30"] == 90_007_000_000  # unaffected, still derived correctly
+    assert df.loc["Total revenue", "TTM"] == 331_839_000_000  # unaffected, still summed
+
+
 def test_quarterly_points_leaves_a_period_blank_with_no_earlier_baseline_to_subtract_from():
     # Only a lone 6-month cumulative entry exists, nothing earlier in
     # the same fiscal year -- there's no honest way to know how much of
@@ -440,6 +552,47 @@ def test_quarterly_points_leaves_a_period_blank_with_no_earlier_baseline_to_subt
     entries = [_duration("2026-01-01", "2026-06-30", 24_910_000_000, form="10-Q")]
     points = sec_edgar._quarterly_points(entries, "duration")
     assert points == {}
+
+
+def test_quarterly_points_q4_derivation_survives_a_colliding_discrete_quarter_at_q2_or_q3():
+    # The bug Kevin caught by hand, reproduced with MSFT's own real
+    # FY2026 XBRL revenue facts (fetched live from data.sec.gov):
+    # MSFT -- like most large filers -- tags BOTH a year-to-date
+    # cumulative total (start = fiscal-year start, 7/1) AND a separate
+    # discrete standalone quarter (start = that quarter's own start)
+    # for the SAME end date, for Q2 and Q3 both. The old code picked
+    # its Q4-derivation baseline from whatever sat in the shared
+    # by_end dict at each end -- which, for Q2 and Q3, was the
+    # DISCRETE quarter value (since a directly-reported quarter always
+    # wins display), not the year-to-date cumulative total the
+    # subtraction actually needs. That silently swapped a single
+    # quarter's value in where nine months' worth belonged, so Q4 came
+    # out as FY-minus-one-quarter instead of FY-minus-nine-months --
+    # roughly $249B instead of the real ~$90B here, a ~2.8x
+    # overstatement. The fix tracks each start-anchored chain's own
+    # running cumulative total independently of by_end, so it's immune
+    # to a different chain writing a same-end, different-meaning value
+    # there in the meantime.
+    entries = [
+        _duration("2025-07-01", "2025-09-30", 77_673_000_000, form="10-Q"),  # Q1 discrete
+        _duration("2025-07-01", "2025-12-31", 158_946_000_000, form="10-Q"),  # H1 cumulative
+        _duration("2025-10-01", "2025-12-31", 81_273_000_000, form="10-Q"),  # Q2 discrete
+        _duration("2025-07-01", "2026-03-31", 241_832_000_000, form="10-Q"),  # 9mo cumulative
+        _duration("2026-01-01", "2026-03-31", 82_886_000_000, form="10-Q"),  # Q3 discrete
+        _duration("2025-07-01", "2026-06-30", 331_839_000_000, form="10-K"),  # FY total -- Q4 never disclosed on its own
+    ]
+    points = sec_edgar._quarterly_points(entries, "duration")
+    # The genuine discrete quarters are untouched -- still exactly what
+    # SEC reported, never clobbered by a cumulative-chain subtraction.
+    assert points["2025-09-30"]["val"] == 77_673_000_000
+    assert points["2025-12-31"]["val"] == 81_273_000_000
+    assert "derived" not in points["2025-12-31"]
+    assert points["2026-03-31"]["val"] == 82_886_000_000
+    assert "derived" not in points["2026-03-31"]
+    # Q4, the one period nobody discloses directly, derives correctly:
+    # 331,839M - 241,832M (FY minus the real 9-month cumulative) = 90,007M.
+    assert points["2026-06-30"]["val"] == 90_007_000_000
+    assert points["2026-06-30"]["derived"] is True
 
 
 def test_build_statement_derives_debt_issuance_quarter_from_meta_shaped_cumulative_data(monkeypatch):
@@ -463,6 +616,163 @@ def test_build_statement_derives_debt_issuance_quarter_from_meta_shaped_cumulati
     assert df.loc["Proceeds from debt issuance", "2025-12-31"] == 29_906_000_000
 
 
+# ---------------------------------------------------------------------------
+# Tag-coverage fixes for fields Kevin found missing on MSFT and GOOG --
+# "Depreciation and amortization", "Maturities/sales of investments", and
+# "Interest expense" all needed a second (or third) candidate tag. Every
+# value below is real, fetched live from data.sec.gov -- not invented.
+# ---------------------------------------------------------------------------
+
+def test_depreciation_falls_back_to_the_plain_depreciation_tag(monkeypatch):
+    # Neither MSFT nor GOOG uses "DepreciationDepletionAndAmortization"
+    # at all -- confirmed empty against their real SEC data. Both tag
+    # the cash-flow-statement add-back under the plain "Depreciation"
+    # concept instead.
+    facts = {
+        "entityName": "MSFT-shaped Corp",
+        "facts": {
+            "us-gaap": {
+                "Depreciation": {
+                    "units": {"USD": [_duration("2025-07-01", "2026-06-30", 34_300_000_000, form="10-K")]}
+                },
+            }
+        },
+    }
+    monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: facts)
+    df = sec_edgar.build_statement("0000000000", "Cash Flow Statement", n_periods=1, period_type="annual")
+    assert df.loc["Depreciation and amortization", "2026-06-30"] == 34_300_000_000
+
+
+def test_depreciation_prefers_the_combined_tag_when_a_company_has_both(monkeypatch):
+    # The combined tag is listed FIRST, so a company that already
+    # works under it (Meta) keeps using it -- "Depreciation" only
+    # fills a gap the combined tag leaves, never overrides it.
+    facts = {
+        "entityName": "Both-tags Corp",
+        "facts": {
+            "us-gaap": {
+                "DepreciationDepletionAndAmortization": {
+                    "units": {"USD": [_duration("2025-07-01", "2026-06-30", 10_000_000_000, form="10-K")]}
+                },
+                "Depreciation": {
+                    "units": {"USD": [_duration("2025-07-01", "2026-06-30", 99_000_000_000, form="10-K")]}
+                },
+            }
+        },
+    }
+    monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: facts)
+    df = sec_edgar.build_statement("0000000000", "Cash Flow Statement", n_periods=1, period_type="annual")
+    assert df.loc["Depreciation and amortization", "2026-06-30"] == 10_000_000_000
+
+
+def test_maturities_of_investments_falls_back_to_msfts_real_tag(monkeypatch):
+    # MSFT uses neither of the two originally-configured tags at all --
+    # its real tag, confirmed live, is
+    # ProceedsFromMaturitiesPrepaymentsAndCallsOfAvailableForSaleSecurities.
+    facts = {
+        "entityName": "MSFT-shaped Corp",
+        "facts": {
+            "us-gaap": {
+                "ProceedsFromMaturitiesPrepaymentsAndCallsOfAvailableForSaleSecurities": {
+                    # A genuine standalone quarter (89 days) -- not a
+                    # cumulative entry -- so this is a direct pickup,
+                    # not a derivation; keeps the test focused on just
+                    # the new-tag-gets-found fix.
+                    "units": {"USD": [_duration("2026-01-01", "2026-03-31", 30_002_000_000, form="10-Q")]}
+                },
+            }
+        },
+    }
+    monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: facts)
+    df = sec_edgar.build_statement("0000000000", "Cash Flow Statement", n_periods=1)
+    assert df.loc["Maturities/sales of investments", "2026-03-31"] == 30_002_000_000
+
+
+def test_interest_expense_falls_back_to_the_2024_taxonomys_nonoperating_split(monkeypatch):
+    # The 2024 US-GAAP taxonomy split "InterestExpense" into
+    # InterestExpenseOperating / InterestExpenseNonoperating. MSFT and
+    # GOOG both adopted the split -- their old InterestExpense tag has
+    # nothing after FY2024, and their real, current interest expense
+    # (cost-of-debt relevant) lives under InterestExpenseNonoperating.
+    facts = {
+        "entityName": "MSFT-shaped Corp",
+        "facts": {
+            "us-gaap": {
+                "InterestExpenseNonoperating": {
+                    "units": {"USD": [_duration("2025-07-01", "2026-06-30", 3_051_000_000, form="10-K")]}
+                },
+            }
+        },
+    }
+    monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: facts)
+    df = sec_edgar.build_statement("0000000000", "Income Statement", n_periods=1, period_type="annual")
+    assert df.loc["Interest expense", "2026-06-30"] == 3_051_000_000
+
+
+def test_interest_expense_still_prefers_the_old_tag_when_a_company_has_it(monkeypatch):
+    # A company that still reports under the old, pre-2024-split tag
+    # (plenty do -- it's not deprecated, just no longer used by every
+    # filer) keeps using it unchanged.
+    facts = {
+        "entityName": "Old-tag Corp",
+        "facts": {
+            "us-gaap": {
+                "InterestExpense": {
+                    "units": {"USD": [_duration("2025-07-01", "2026-06-30", 500_000_000, form="10-K")]}
+                },
+                "InterestExpenseNonoperating": {
+                    "units": {"USD": [_duration("2025-07-01", "2026-06-30", 999_000_000, form="10-K")]}
+                },
+            }
+        },
+    }
+    monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: facts)
+    df = sec_edgar.build_statement("0000000000", "Income Statement", n_periods=1, period_type="annual")
+    assert df.loc["Interest expense", "2026-06-30"] == 500_000_000
+
+
+def test_current_portion_of_ltd_falls_back_to_notes_payable_current(monkeypatch):
+    # ORCL doesn't use LongTermDebtCurrent at all. Its real balance-sheet
+    # line is "Notes payable and other borrowings, current" -- tagged
+    # NotesPayableCurrent -- confirmed live against data.sec.gov at
+    # $7,199M for FY2026 (2026-05-31) and $7,271M for FY2025 (2025-05-31).
+    facts = {
+        "entityName": "ORCL-shaped Corp",
+        "facts": {
+            "us-gaap": {
+                "NotesPayableCurrent": {
+                    "units": {"USD": [_instant("2026-05-31", 7_199_000_000, form="10-K")]}
+                },
+            }
+        },
+    }
+    monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: facts)
+    df = sec_edgar.build_statement("0000000000", "Balance Sheet", n_periods=1, period_type="annual")
+    assert df.loc["Long-term debt, current portion", "2026-05-31"] == 7_199_000_000
+
+
+def test_current_portion_of_ltd_still_prefers_long_term_debt_current_when_a_company_has_it(monkeypatch):
+    # A company that already reports the specific current-portion-of-LTD
+    # tag keeps using it unchanged -- NotesPayableCurrent is a fallback,
+    # not a replacement, exactly like every other fallback tag in this file.
+    facts = {
+        "entityName": "Standard-tag Corp",
+        "facts": {
+            "us-gaap": {
+                "LongTermDebtCurrent": {
+                    "units": {"USD": [_instant("2026-05-31", 1_000_000_000, form="10-K")]}
+                },
+                "NotesPayableCurrent": {
+                    "units": {"USD": [_instant("2026-05-31", 9_000_000_000, form="10-K")]}
+                },
+            }
+        },
+    }
+    monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: facts)
+    df = sec_edgar.build_statement("0000000000", "Balance Sheet", n_periods=1, period_type="annual")
+    assert df.loc["Long-term debt, current portion", "2026-05-31"] == 1_000_000_000
+
+
 if __name__ == "__main__":
     test_instant_prefers_latest_filed_value()
     test_duration_filters_out_non_quarterly_windows()
@@ -483,6 +793,7 @@ if __name__ == "__main__":
     test_property_and_equipment_falls_back_to_the_finance_lease_combined_tag(_FakeMonkeypatch())
     test_balance_sheet_total_debt_and_ratios(_FakeMonkeypatch())
     test_field_formats_cover_every_row(_FakeMonkeypatch())
+    test_field_units_cover_every_row_and_flag_per_share_and_share_counts(_FakeMonkeypatch())
     test_statement_categories_cover_every_field_exactly_once()
     test_every_preset_field_is_a_real_label_somewhere()
     test_full_preset_is_every_field()
@@ -492,5 +803,15 @@ if __name__ == "__main__":
     test_quarterly_points_derives_q2_from_discrete_q1_and_6_month_cumulative()
     test_quarterly_points_never_overwrites_a_genuine_quarter_with_a_derived_one()
     test_quarterly_points_leaves_a_period_blank_with_no_earlier_baseline_to_subtract_from()
+    test_quarterly_points_additive_false_skips_cumulative_derivation_for_averages()
+    test_build_statement_weighted_avg_shares_has_no_derived_q4_and_no_ttm(_FakeMonkeypatch())
+    test_quarterly_points_q4_derivation_survives_a_colliding_discrete_quarter_at_q2_or_q3()
     test_build_statement_derives_debt_issuance_quarter_from_meta_shaped_cumulative_data(_FakeMonkeypatch())
+    test_depreciation_falls_back_to_the_plain_depreciation_tag(_FakeMonkeypatch())
+    test_depreciation_prefers_the_combined_tag_when_a_company_has_both(_FakeMonkeypatch())
+    test_maturities_of_investments_falls_back_to_msfts_real_tag(_FakeMonkeypatch())
+    test_interest_expense_falls_back_to_the_2024_taxonomys_nonoperating_split(_FakeMonkeypatch())
+    test_interest_expense_still_prefers_the_old_tag_when_a_company_has_it(_FakeMonkeypatch())
+    test_current_portion_of_ltd_falls_back_to_notes_payable_current(_FakeMonkeypatch())
+    test_current_portion_of_ltd_still_prefers_long_term_debt_current_when_a_company_has_it(_FakeMonkeypatch())
     print("All tests passed.")

@@ -92,8 +92,12 @@ def test_switching_presets_discards_the_earlier_manual_toggle():
 def test_fetched_table_only_shows_checked_fields_with_correct_formatting(monkeypatch):
     import sec_edgar
 
+    # Raw USD, as build_statement() actually returns it -- $60,801
+    # million and $18,775 million, so the default "$ millions" scaling
+    # (Tier 5) lands on the same round numbers this test has always
+    # checked for.
     fake_df = pd.DataFrame(
-        {"2026-06-30": [60801.0, 18775.0, 0.309]},
+        {"2026-06-30": [60801_000_000.0, 18775_000_000.0, 0.309]},
         index=["Total revenue", "Operating income", "Operating margin %"],
     )
     monkeypatch.setattr(sec_edgar, "build_statement", lambda cik, statement, n_periods=4, period_type="quarterly": fake_df)
@@ -107,8 +111,40 @@ def test_fetched_table_only_shows_checked_fields_with_correct_formatting(monkeyp
     assert not at.exception, at.exception
 
     table_text = str(at.dataframe[0].value)
-    assert "60,801" in table_text  # dollar formatting, unaffected by the % row also on screen
+    assert "60,801" in table_text  # dollar formatting (now $ millions by default -- Tier 5)
     assert "30.9%" in table_text  # pct formatting -- this is the bug fixed earlier in Tier 1
+
+
+def test_fetched_table_shows_a_formatted_ttm_column_alongside_regular_periods(monkeypatch):
+    # Tier 7: build_statement() now returns a "TTM" column (for the two
+    # duration statements, in quarterly mode) ahead of the actual dated
+    # periods. app.py shouldn't need any special-casing to show it --
+    # it should just format and display like any other column, and flow
+    # through to the CSV export the same way.
+    import sec_edgar
+
+    fake_df = pd.DataFrame(
+        {"TTM": [1_000_000_000.0, 0.20], "2026-06-30": [400_000_000.0, 0.275]},
+        index=["Total revenue", "Operating margin %"],
+    )
+    monkeypatch.setattr(sec_edgar, "build_statement", lambda cik, statement, n_periods=4, period_type="quarterly": fake_df)
+    monkeypatch.setattr(sec_edgar, "get_cik_for_ticker", lambda ticker: "0001326801")
+    monkeypatch.setattr(sec_edgar, "company_name", lambda cik: "Meta Platforms, Inc.")
+
+    at = AppTest.from_file(APP_PATH).run()
+    _statement_selectbox(at).select("Income Statement").run()
+    [b for b in at.sidebar.button if b.label == "Fetch data"][0].click().run()
+    assert not at.exception, at.exception
+
+    shown = at.dataframe[0].value
+    assert shown.loc["Total revenue", "TTM"] == "1,000"  # $ millions, comma-separated, same as any column
+    assert shown.loc["Operating margin %", "TTM"] == "20.0%"
+    assert shown.loc["Total revenue", "2026-06-30"] == "400"  # the real period column, unaffected
+    # The export mirrors this same df (see the "export matches the
+    # screen" comment in app.py), so a TTM column that renders here
+    # flows through to the CSV the same way -- AppTest doesn't expose
+    # a download_button's actual file bytes to check further than that.
+    assert any(b.label.startswith("Export selected rows to CSV") for b in at.download_button)
 
 
 def test_top_fetch_button_works_the_same_as_the_bottom_one(monkeypatch):
@@ -127,7 +163,9 @@ def test_top_fetch_button_works_the_same_as_the_bottom_one(monkeypatch):
     at = AppTest.from_file(APP_PATH).run()
     at.button(key="fetch_top").click().run()
     assert not at.exception, at.exception
-    assert "449,956,000,000" in str(at.dataframe[0].value)
+    # $449,956 million -- Tier 5's "$ millions" default, not the raw
+    # $449,956,000,000 this used to assert pre-Tier-5.
+    assert "449,956" in str(at.dataframe[0].value)
     # Confirms the fetch actually populated the page (not just "didn't crash").
     assert any("Meta Platforms" in s.value for s in at.subheader)
 
