@@ -19,7 +19,9 @@ would re-download data you already have.
 import pandas as pd
 import streamlit as st
 
+import fred_data
 import sec_edgar
+import valuation
 
 st.set_page_config(page_title="Financial Terminal", layout="wide")
 
@@ -221,7 +223,8 @@ if "df" not in st.session_state:
 # by the sidebar) and Comparables Analysis (Tier 3 -- its own ticker
 # list and controls live in its own tab body, not the sidebar, since
 # it isn't tied to the single "Ticker" box above at all).
-tab_single, tab_comparables = st.tabs(["Single Company", "Comparables Analysis"])
+# Tier 6d adds a third, Valuation, with its own controls too.
+tab_single, tab_comparables, tab_valuation = st.tabs(["Single Company", "Comparables Analysis", "Valuation"])
 
 with tab_single:
     if fetch_clicked:
@@ -517,3 +520,111 @@ with tab_comparables:
         )
     elif run_comps_clicked and not st.session_state.comps_errors:
         st.warning("No data came back for any of those tickers.")
+
+
+def _format_valuation_value(kind: str, v) -> str:
+    """Display text for one build-up row (valuation.Wacc.build_up())."""
+    if v is None or (not isinstance(v, str) and pd.isnull(v)):
+        return "—"
+    if kind == "rate":
+        return f"{v:.2%}"
+    if kind == "dollar":
+        return f"${v / 1e9:,.1f}B"
+    if kind == "multiple":
+        return f"{v:,.1f}x"
+    if kind == "number":
+        return f"{v:.2f}"
+    return str(v)
+
+
+with tab_valuation:
+    st.subheader("Valuation: Cost of Equity, Cost of Debt, WACC")
+    st.caption(
+        "Risk-free rate and credit spreads from FRED; synthetic rating, equity risk premium and "
+        "country risk from Aswath Damodaran's published tables; beta and market cap from Finviz; "
+        "everything else from SEC EDGAR filings."
+    )
+
+    val_cols = st.columns(3)
+    with val_cols[0]:
+        val_ticker = st.text_input("Ticker", value="MSFT", key="val_ticker").strip().upper()
+        val_country = st.selectbox(
+            "Country of operations (for country risk)", valuation.country_names(), key="val_country"
+        )
+    with val_cols[1]:
+        val_spread = st.radio(
+            "Credit spread",
+            ["ICE BofA OAS (live, FRED)", "Damodaran's rating spread"],
+            key="val_spread",
+        )
+        val_leases = st.checkbox("Count capitalized operating leases as debt", value=True, key="val_leases")
+        val_financial = st.checkbox("Financial-services firm (rating table)", value=False, key="val_financial")
+    with val_cols[2]:
+        val_beta_override = st.checkbox("Override beta", key="val_beta_override")
+        val_beta = st.number_input("Beta", min_value=0.0, max_value=5.0, value=1.0, step=0.05,
+                                   key="val_beta", disabled=not val_beta_override)
+        val_tax_override = st.checkbox("Override marginal tax rate", key="val_tax_override")
+        val_tax = st.number_input("Tax rate (%)", min_value=0.0, max_value=60.0, value=25.0, step=0.5,
+                                  key="val_tax", disabled=not val_tax_override)
+        val_maturity = st.number_input(
+            "Assumed debt maturity, years (only if no SEC maturity schedule)",
+            min_value=1.0, max_value=30.0, value=float(valuation.DEFAULT_ASSUMED_MATURITY_YEARS), step=1.0,
+            key="val_maturity",
+        )
+
+    run_val_clicked = st.button("Run Valuation", type="primary")
+    if "val_result" not in st.session_state:
+        st.session_state.val_result = None
+
+    if run_val_clicked:
+        if not val_ticker:
+            st.error("Enter a ticker.")
+        else:
+            with st.spinner(f"Building {val_ticker}'s cost of capital..."):
+                try:
+                    st.session_state.val_result = valuation.build_wacc(
+                        val_ticker,
+                        country=val_country,
+                        beta=val_beta if val_beta_override else None,
+                        tax_rate=val_tax / 100 if val_tax_override else None,
+                        spread_source="oas" if val_spread.startswith("ICE") else "damodaran",
+                        include_operating_leases=val_leases,
+                        firm_type="financial" if val_financial else "nonfinancial",
+                        assumed_maturity_years=val_maturity,
+                    )
+                except (valuation.ValuationError, sec_edgar.SecEdgarError, fred_data.FredError) as e:
+                    st.session_state.val_result = None
+                    st.error(str(e))
+
+    result = st.session_state.val_result
+    if result is not None:
+        st.markdown(f"#### {result.ticker}")
+        m = st.columns(4)
+        m[0].metric("Cost of equity", f"{result.cost_of_equity:.2%}")
+        m[1].metric("Pre-tax cost of debt", f"{result.debt.pre_tax_cost_of_debt:.2%}",
+                    help=f"Synthetic rating {result.debt.rating}")
+        m[2].metric("After-tax cost of debt", f"{result.after_tax_cost_of_debt:.2%}")
+        m[3].metric("WACC", f"{result.wacc:.2%}")
+
+        for note in result.notes:
+            st.warning(note)
+
+        build_up = result.build_up()
+        display = build_up[["Section", "Item", "Source"]].copy()
+        display.insert(2, "Value", [_format_valuation_value(k, v) for k, v in zip(build_up["Format"], build_up["Value"])])
+        st.dataframe(display, use_container_width=True, hide_index=True, height=36 * (len(display) + 1) + 4)
+
+        with st.expander("Credit spread sensitivity (cost of debt at every rating)"):
+            matrix = result.credit_matrix.copy()
+            for col in ["OAS", "Cost of Debt (OAS)", "Damodaran spread", "Cost of Debt (Damodaran)"]:
+                matrix[col] = matrix[col].map(lambda v: "—" if v is None or pd.isnull(v) else f"{v:.2%}")
+            st.caption(f"{result.ticker} rates {result.debt.rating} at "
+                       f"{_format_valuation_value('multiple', result.debt.interest_coverage)} interest coverage.")
+            st.dataframe(matrix, use_container_width=True)
+
+        st.download_button(
+            label="Export valuation build-up to CSV",
+            data=build_up.drop(columns="Format").to_csv(index=False).encode("utf-8"),
+            file_name=f"valuation_{result.ticker}.csv",
+            mime="text/csv",
+        )

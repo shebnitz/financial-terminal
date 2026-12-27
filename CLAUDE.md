@@ -9,7 +9,7 @@ and keep *this* file updated with every future change, the same discipline the o
 followed.
 
 Last synced from the Claude Docs charter (`520a4d43-dd8d-4fb6-a0fb-3c3b090418e4`) at **v1.15
-(2026-12-20)**; maintained directly in this file since then (current: **v1.18, 2026-12-27**). If you change scope, ship a tier, fix a bug, or make a decision worth
+(2026-12-20)**; maintained directly in this file since then (current: **v1.19, 2026-12-27**). If you change scope, ship a tier, fix a bug, or make a decision worth
 remembering, update this file in the same commit/session — don't let it drift the way a
 second source of truth always eventually does.
 
@@ -64,7 +64,7 @@ being deleted; see Section 9 for the recommendation on what happens to it.
 **Status as of this charter:** the first working slice is built and running — `sec_edgar.py`
 looks up any ticker's CIK, fetches its XBRL company facts, and builds a table for one of the
 three statements; `app.py` is the Streamlit GUI on top of it (ticker box, statement picker,
-CSV export); an offline test suite (3 tests, at charter-creation time — now 181) verifies the
+CSV export); an offline test suite (3 tests, at charter-creation time — now 202) verifies the
 trickier parsing logic without touching the network. The owner has it running end-to-end and is
 partway through setting up Git/GitHub.
 
@@ -408,8 +408,8 @@ checklist checkmarks plus the version-history entries in 1.12.
   data foundation possible (Tiers 1–4) before adding any agentic layer on top. *(See Section
   1.11, Long-Term Vision, for the fuller version of this.)*
 
-**Tier 6 — Valuation Engine (Cost of Debt / Cost of Equity / WACC)** *(in progress — 6a
-shipped v1.16, 6b v1.17, 6c v1.18; 6d approved 2026-12-27, not started)*
+**Tier 6 — Valuation Engine (Cost of Debt / Cost of Equity / WACC)** *(core shipped — 6a
+v1.16, 6b v1.17, 6c v1.18, 6d v1.19; stretch items deferred)*
 Bumped ahead of the remaining Tier 5 stretch items per the owner's priority call (v1.8,
 2026-10-23); v1.9 added the Total-debt expansion. Builds toward the comps-style valuation
 workbook the owner keeps by hand, from free data only. Approved plan (2026-12-27), one PR each:
@@ -440,11 +440,20 @@ workbook the owner keeps by hand, from free data only. Approved plan (2026-12-27
   scaled to today's reported liability. `credit_spread_matrix()` gives the full
   rating-by-rating sensitivity table. Cross-check: the company's own `LongTermDebtFairValue`
   where tagged. `python valuation.py MSFT ORCL` prints the build-up.
-- [ ] **6d — Cost of Equity + WACC:** CAPM (risk-free + Beta × ERP) with a cached snapshot of
-  Damodaran's ERP/CRP tables (refreshed by hand — needs `pages.stern.nyu.edu` allowed in the
-  cloud environment), WACC from Market Value of Equity (Finviz Market Cap) and debt, surfaced
-  in a new **Valuation** tab. (`pages.stern.nyu.edu` was allowed in the cloud environment for
-  6c, so the ERP/CRP tables can be fetched live too.)
+- [x] **6d — Cost of Equity + WACC (v1.19):** in `valuation.py` plus a new **Valuation** tab in
+  `app.py`. Ke = 10Y Treasury + β × (ERP + CRP) — Damodaran's "beta approach". ERP = his
+  monthly implied ERP (headline: trailing 12 month, adjusted payout), parsed from his home page
+  and measured against the same raw Treasury the app uses as rf. Country risk from his
+  `ctryprem.html` table (178 countries): equity CRP and sovereign default spread, both taken
+  **relative to the US** (the US itself is Aa1 with a 0.23% spread already embedded in the
+  Treasury), so a US company gets zero and an Aaa country slightly negative; the default spread
+  feeds 6c's Kd. Tax rate = the country's marginal rate from his table (US 25%). β = Finviz
+  regression beta, overridable. WACC on market values: Finviz market cap and 6c's MV of debt
+  including finance leases, plus capitalized operating leases by default (toggle). Every
+  Damodaran input is fetched live (weekly cache) with built-in snapshots in
+  `damodaran_snapshot.py` as fallback; the country picker never hits the network to render.
+  The tab shows Ke / Kd / after-tax Kd / WACC, a sourced build-up table, the credit spread
+  sensitivity matrix, warnings (e.g. a beta so low that Ke ≈ Kd), and a CSV export.
 - [ ] Stretch, deferred — per-tranche coupon/maturity via `FilingSummary.xml` + rendered
   Financial Report tables (individual notes share dimensional tags the companyfacts API
   doesn't expose); off-balance-sheet purchase/capacity commitments.
@@ -717,12 +726,20 @@ decision gets made:
   `InterestExpenseDebt` added to Interest expense (META's recent quarters were blank);
   `build_statement()` now exposes per-period tag sources in `df.attrs["_sources"]`. 42 new
   offline tests (`tests/test_valuation.py`); 181 passing.
+- **v1.19** (2026-12-27) — ships **Tier 6d**, completing the Valuation Engine's core: Cost of
+  Equity, WACC and the **Valuation** tab (details under Tier 6 in 1.7). Live check (10Y 5.02%,
+  Damodaran implied ERP 4.62% as of 2026-12-01, US tax 25%): MSFT Ke 9.96% / WACC 9.76%; ORCL
+  13.52% / 10.67% (31% debt weight); IBM 8.44% / 7.71%; GOOGL 10.61% / 10.40%; AMZN 11.90% /
+  11.29%; NVDA 16.06% / 15.94% (Finviz β 2.39). Finviz's raw regression betas are the weak input:
+  KO and T both show β 0.23, giving T a Ke (6.08%) barely above its pre-tax Kd (5.82%) — the
+  result now warns when that happens, and the tab has a beta override. 21 new offline tests
+  (`tests/test_wacc.py`, including AppTest runs of the tab); 202 passing.
 
 ---
 
 ## 2. Current State: What's Built
 
-As of 2026-12-27 (v1.18), in this repo:
+As of 2026-12-27 (v1.19), in this repo:
 
 - **`sec_edgar.py`** (77,598 bytes) — the data layer. `STATEMENTS` tag map covering all three
   statements per Section 1.3 above, `build_statement()` with the first-tag-wins fallback
@@ -731,21 +748,23 @@ As of 2026-12-27 (v1.18), in this repo:
   (`_ttm_sum()`), the `additive` flag on `LineItem`, and all the Comparables Analysis machinery
   (`get_market_data()`, `_company_period_is_annual_only()`, `build_comparables_table()`,
   `comparables_field_formats()`, concurrent fetching bounded by `MAX_COMPARABLES_WORKERS`).
-- **`app.py`** (27,096 bytes) — the Streamlit GUI: `st.tabs(["Single Company", "Comparables
-  Analysis"])`, grouped sidebar checkboxes + preset selectbox, Period type radio, Dollar units
+- **`app.py`** — the Streamlit GUI: `st.tabs(["Single Company", "Comparables
+  Analysis", "Valuation"])` (Valuation added v1.19), grouped sidebar checkboxes + preset selectbox, Period type radio, Dollar units
   radio, Trend chart with the Value/Growth % toggle, CSV export on both tabs.
 - **`fred_data.py`** (v1.17) — the FRED data layer for the Valuation Engine: risk-free rate
   and rating-bucket credit spreads, keyless, cached, no Streamlit imports. `python fred_data.py`
   prints the current values.
-- **`valuation.py`** (v1.18) — Cost of Debt: synthetic rating (Damodaran), Kd build-up, Market
-  Value of Debt from the SEC maturity schedule, capitalized operating leases. No Streamlit
-  imports; `python valuation.py MSFT` prints the build-up.
+- **`valuation.py`** (v1.18/v1.19) — Cost of Debt (synthetic rating, Kd build-up, Market Value
+  of Debt from the SEC maturity schedule, capitalized operating leases), Cost of Equity and
+  WACC. No Streamlit imports; `python valuation.py MSFT` prints the build-up.
+- **`damodaran_snapshot.py`** (v1.19) — built-in fallback copies of Damodaran's implied ERP and
+  country risk table, used only when his site can't be reached.
 - **`config.py`** (1,409 bytes) — reads SEC contact info from `.env`.
 - **`coverage_check.py`** (11,227 bytes) — a proactive diagnostic tool (built as part of the
   Tag Coverage work, not a numbered Tier) for checking whether a given ticker's real SEC filing
   data actually populates every field the app expects, surfacing gaps before the owner finds them
   by hand.
-- **`tests/`** — 181 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_app.py`,
+- **`tests/`** — 202 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_app.py`,
   `test_app_comparables.py`, `test_comparables.py`, `test_concurrent_comparables.py`,
   `test_coverage_check.py`, `test_dollar_units.py`, `test_error_handling.py`,
   `test_growth_chart.py`, `test_period_type.py`, `test_trend_chart.py`, `test_ttm_column.py`.
@@ -777,9 +796,10 @@ against the live repo on 2026-12-26).
 
 In priority order (re-confirmed by the owner 2026-12-27):
 
-1. **Tier 6d — Valuation Engine.** 6a (v1.16), 6b (v1.17) and 6c (v1.18) shipped. Next: 6d
-   Cost of Equity (CAPM with Damodaran's ERP/CRP) + WACC + the Valuation tab that surfaces
-   6b–6d. Details in Section 1.7, Tier 6.
+1. **Next tier — the owner's call.** Tier 6's core (6a–6d) shipped through v1.19. Candidates:
+   a better beta (Damodaran's industry/bottom-up betas, which he publishes free — Finviz's raw
+   regression beta is the weakest Valuation input); the Tier 6 stretch items (per-tranche
+   coupons, purchase commitments); or the items below.
 2. **Frontend-stack decision (Section 1.11, open question 1)** — decide before item 4's
    multipage restructure. Not blocking Tier 6, which is mostly data layer.
 3. **The shared Quarterly/TTM period-mode toggle** for Comparables Analysis (Section 1.5/Tier 3
@@ -820,6 +840,13 @@ Keep this section honest and current — it's the "don't assume, check here firs
   isn't used (his page lists large non-financial and financial firms). (5) Plan B's assumed
   5-year maturity is a placeholder, not researched. (6) Operating lease adjustments to EBIT
   (adding back lease expense, Damodaran-style) aren't applied to coverage.
+- **Cost of Equity / WACC (v1.19) limitations:** (1) β is Finviz's raw regression beta, noisy
+  for low-volatility names (KO, T: 0.23) and high-volatility ones (NVDA 2.39); override it in the
+  tab or adopt industry betas next. (2) ERP is Damodaran's headline implied ERP only; his
+  alternative estimates (cash yield, normalized earnings…) aren't offered. (3) Country risk is
+  a single country of operations, not a revenue-weighted mix. (4) His `ctryprem.html` page
+  showed "Last updated: January 5, 2026" even though his home page mentions a July 1, 2026
+  update — the HTML table may lag his spreadsheet.
 - **No free source for genuine single-name daily CDS exists.** (Answered as a direct factual
   question this session, not a code gap, but worth keeping here since it'll likely come up
   again if credit-risk features get built.) Proprietary vendors (S&P Global/former IHS Markit,
@@ -849,8 +876,8 @@ Replaces Section 1.10 items 3 and 5 for Claude Code work; everything else in 1.1
    opens a PR — without stopping for step-by-step approval.
 3. **The owner merges every PR.** Claude never pushes to or merges into `main`. Each merged PR is
    the owner's checkpoint.
-4. **Every new function gets an offline test before "done."** The suite only grows (181 at
-   v1.18).
+4. **Every new function gets an offline test before "done."** The suite only grows (202 at
+   v1.19).
 5. **PR summaries instead of teaching guides.** Each PR states what changed, why, the visible
    effect on numbers, and what live-data checks ran. A narrated `TIERx_GUIDE.md` only when the
    owner asks for one.
@@ -910,7 +937,8 @@ Financial Terminal/
 ├── config.py                    <- reads SEC contact info from .env
 ├── sec_edgar.py                  <- the data layer (no Streamlit imports)
 ├── fred_data.py                  <- FRED rates/spreads for the Valuation Engine (v1.17)
-├── valuation.py                  <- Cost of Debt: rating, Kd, MV of debt, leases (v1.18)
+├── valuation.py                  <- Cost of Debt (v1.18), Cost of Equity + WACC (v1.19)
+├── damodaran_snapshot.py         <- fallback copies of Damodaran's ERP / country tables (v1.19)
 ├── coverage_check.py             <- tag-coverage diagnostic tool
 ├── app.py                         <- the Streamlit GUI
 └── tests/
@@ -928,7 +956,8 @@ Financial Terminal/
     ├── test_ttm_column.py
     ├── test_total_debt.py
     ├── test_fred_data.py
-    └── test_valuation.py
+    ├── test_valuation.py
+    └── test_wacc.py
 ```
 
 (Also present, not part of the app itself: `Financial Terminal Project Charter & Framework
