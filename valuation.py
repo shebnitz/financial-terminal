@@ -2,9 +2,10 @@
 valuation.py
 ============
 
-Tier 6c: Cost of Debt for the Valuation Engine -- data layer only (the
-Valuation tab that shows all of this arrives with 6d). Like sec_edgar.py
-and fred_data.py, nothing here imports Streamlit.
+The Valuation Engine's data layer: Tier 6c (Cost of Debt) and Tier 6d
+(Cost of Equity and WACC, at the end of this file). app.py's Valuation
+tab shows the results. Like sec_edgar.py and fred_data.py, nothing here
+imports Streamlit.
 
 What it computes, for one company:
 
@@ -47,6 +48,7 @@ import pandas as pd
 import requests
 
 import config
+import damodaran_snapshot
 import fred_data
 import sec_edgar
 
@@ -654,6 +656,358 @@ def build_cost_of_debt(
     )
 
 
+# ===========================================================================
+# Tier 6d: Cost of Equity and WACC
+# ===========================================================================
+
+DAMODARAN_HOME_URL = "https://pages.stern.nyu.edu/~adamodar/New_Home_Page/home.htm"
+DAMODARAN_COUNTRY_URL = "https://pages.stern.nyu.edu/~adamodar/New_Home_Page/datafile/ctryprem.html"
+DEFAULT_COUNTRY = "United States"
+
+
+def _fetch_damodaran_page(url: str, cache_name: str, parser):
+    """Fetch-parse-cache one of his pages (a week's cache, like the ratings
+    table). Returns the parsed result, or None if the site is unreachable
+    or the page can't be parsed -- callers then use the snapshot."""
+    os.makedirs(config.CACHE_DIR, exist_ok=True)
+    path = os.path.join(config.CACHE_DIR, cache_name)
+    try:
+        if os.path.exists(path) and (time.time() - os.path.getmtime(path)) < _DAMODARAN_CACHE_TTL_SECONDS:
+            with open(path, "r", encoding="latin-1") as f:
+                return parser(f.read())
+        resp = requests.get(url, timeout=30)
+        resp.raise_for_status()
+        parsed = parser(resp.text)  # parse BEFORE caching: never cache junk
+        with open(path, "w", encoding="latin-1") as f:
+            f.write(resp.text)
+        return parsed
+    except (requests.exceptions.RequestException, ValuationError, OSError, UnicodeError):
+        return None
+
+
+@dataclass(frozen=True)
+class ErpEstimate:
+    as_of: str  # e.g. "December 1, 2026"
+    erp: float  # decimal, measured against the raw US Treasury rate
+    treasury_at_estimate: float | None
+    us_default_spread: float | None
+    source: str  # "live" or "snapshot"
+
+
+SNAPSHOT_ERP = ErpEstimate(
+    damodaran_snapshot.ERP_AS_OF,
+    damodaran_snapshot.ERP,
+    damodaran_snapshot.ERP_TREASURY,
+    damodaran_snapshot.US_DEFAULT_SPREAD,
+    "snapshot",
+)
+
+
+def parse_damodaran_erp(page_html: str) -> ErpEstimate:
+    """His home page headline: "Implied ERP on December 1, 2026 = 4.62 %
+    (Trailing 12 month, with adjusted payout) ... (with the US treasury
+    rate of 4.96% used as the riskfree rate ... default spread (0.22%)".
+    The first figure is his headline estimate and the one used here."""
+    text = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", page_html)))
+    m = re.search(r"Implied ERP on ([A-Z][a-z]+ \d{1,2}, \d{4}) = (\d+(?:\.\d+)?) ?%", text)
+    if not m:
+        raise ValuationError("Couldn't find the implied ERP on Damodaran's home page.")
+    tail = text[m.end():m.end() + 800]
+    tsy = re.search(r"treasury rate of (\d+(?:\.\d+)?)%", tail)
+    spread = re.search(r"default spread \((\d+(?:\.\d+)?)%\)", tail)
+    return ErpEstimate(
+        m.group(1),
+        round(float(m.group(2)) / 100, 6),
+        round(float(tsy.group(1)) / 100, 6) if tsy else None,
+        round(float(spread.group(1)) / 100, 6) if spread else None,
+        "live",
+    )
+
+
+def get_damodaran_erp() -> ErpEstimate:
+    """His current implied equity risk premium (he updates it monthly):
+    live, cached a week, else the built-in snapshot. Never raises."""
+    return _fetch_damodaran_page(DAMODARAN_HOME_URL, "damodaran_home.html", parse_damodaran_erp) or SNAPSHOT_ERP
+
+
+@dataclass(frozen=True)
+class CountryRisk:
+    country: str
+    rating: str  # Moody's sovereign rating
+    default_spread: float  # sovereign default spread (decimal)
+    country_risk_premium: float  # equity CRP (default spread x relative equity volatility)
+    equity_risk_premium: float  # his total ERP for the country
+    tax_rate: float  # marginal corporate tax rate
+
+
+@dataclass(frozen=True)
+class CountryTable:
+    as_of: str
+    source: str  # "live" or "snapshot"
+    countries: dict[str, CountryRisk]
+
+
+SNAPSHOT_COUNTRIES = CountryTable(
+    damodaran_snapshot.COUNTRY_AS_OF,
+    "snapshot",
+    {name: CountryRisk(name, *vals) for name, vals in damodaran_snapshot.COUNTRY_RISK.items()},
+)
+
+
+def _pct(cell: str) -> float:
+    return round(float(cell.rstrip("%")) / 100, 6)
+
+
+def parse_country_risk(page_html: str) -> CountryTable:
+    """His ctryprem.html table: Country, Moody's rating, adj. default
+    spread, country risk premium, equity risk premium, corporate tax rate
+    (then sovereign-CDS columns, unused)."""
+    text = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", page_html)))
+    as_of = re.search(r"Last updated:\s*([A-Z][a-z]+ \d{1,2}, \d{4})", text)
+    countries: dict[str, CountryRisk] = {}
+    for tr in re.findall(r"(?is)<tr[^>]*>(.*?)</tr>", page_html):
+        cells = [
+            re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", c))).strip()
+            for c in re.findall(r"(?is)<td[^>]*>(.*?)</td>", tr)
+        ]
+        if len(cells) >= 6 and all(re.fullmatch(r"-?\d+(\.\d+)?%", c) for c in cells[2:6]):
+            name = cells[0]
+            countries[name] = CountryRisk(name, cells[1], *(_pct(c) for c in cells[2:6]))
+    if len(countries) < 50 or DEFAULT_COUNTRY not in countries or not as_of:
+        raise ValuationError("Couldn't read Damodaran's country risk table -- the page layout may have changed.")
+    return CountryTable(as_of.group(1), "live", countries)
+
+
+def get_country_risk_table() -> CountryTable:
+    """His country risk table (updated each January, sometimes midyear):
+    live, cached a week, else the built-in snapshot. Never raises."""
+    return (
+        _fetch_damodaran_page(DAMODARAN_COUNTRY_URL, "damodaran_ctryprem.html", parse_country_risk)
+        or SNAPSHOT_COUNTRIES
+    )
+
+
+def country_names() -> list[str]:
+    """Countries for a picker, without touching the network: the cached
+    live table if one is on disk, else the snapshot. US first."""
+    path = os.path.join(config.CACHE_DIR, "damodaran_ctryprem.html")
+    table = SNAPSHOT_COUNTRIES
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="latin-1") as f:
+                table = parse_country_risk(f.read())
+        except (ValuationError, OSError, UnicodeError):
+            pass
+    return [DEFAULT_COUNTRY] + sorted(n for n in table.countries if n != DEFAULT_COUNTRY)
+
+
+def relative_country_premiums(table: CountryTable, country: str) -> tuple[float, float]:
+    """(default spread, equity CRP) of `country` relative to the US.
+
+    The risk-free rate here is the raw 10-year Treasury (FRED), and his
+    implied ERP is measured against that same raw Treasury, so a US company
+    needs no extra premium. Other countries get the difference between
+    their premium and the US's own (US: Aa1, 0.23%) -- slightly negative for
+    Aaa countries such as Germany, which he rates safer than the US."""
+    if country not in table.countries:
+        raise ValuationError(f"'{country}' isn't in Damodaran's country risk table.")
+    us = table.countries[DEFAULT_COUNTRY]
+    c = table.countries[country]
+    return c.default_spread - us.default_spread, c.country_risk_premium - us.country_risk_premium
+
+
+def cost_of_equity(risk_free: float, beta: float, erp: float, country_risk_premium: float = 0.0) -> float:
+    """CAPM with a country risk premium scaled by beta (Damodaran's "beta
+    approach"): Ke = rf + beta x (ERP + CRP)."""
+    return risk_free + beta * (erp + country_risk_premium)
+
+
+def weighted_average_cost_of_capital(
+    equity_value: float, debt_value: float, cost_of_equity_: float, pre_tax_cost_of_debt: float, tax_rate: float
+) -> float:
+    """WACC = E/(D+E) x Ke + D/(D+E) x Kd x (1 - t), on market values."""
+    total = equity_value + debt_value
+    if total <= 0:
+        raise ValuationError("Equity plus debt must be positive to weight a cost of capital.")
+    return equity_value / total * cost_of_equity_ + debt_value / total * pre_tax_cost_of_debt * (1 - tax_rate)
+
+
+@dataclass
+class Wacc:
+    ticker: str
+    country: str
+    # Cost of equity
+    risk_free: float
+    risk_free_as_of: str
+    beta: float
+    beta_source: str  # "Finviz" or "override"
+    erp: float
+    erp_as_of: str
+    erp_source: str
+    country_risk_premium: float
+    country_default_spread: float
+    country_table_as_of: str
+    country_table_source: str
+    cost_of_equity: float
+    # Cost of debt (the full 6c result)
+    debt: CostOfDebt
+    tax_rate: float
+    tax_rate_source: str  # "Damodaran country table" or "override"
+    after_tax_cost_of_debt: float
+    # Capital structure
+    price: float | None
+    market_value_of_equity: float
+    market_value_of_debt: float
+    includes_operating_leases: bool
+    equity_weight: float
+    debt_weight: float
+    wacc: float
+    credit_matrix: pd.DataFrame
+    notes: list[str] = field(default_factory=list)
+
+    def build_up(self) -> pd.DataFrame:
+        """The whole calculation, one row per input, for the Valuation tab
+        and its CSV export. Rates as decimals, dollars as dollars."""
+        d = self.debt
+        rows = [
+            ("Cost of equity", "Risk-free rate (10Y Treasury)", self.risk_free, "rate", f"FRED DGS10, {self.risk_free_as_of}"),
+            ("Cost of equity", "Beta", self.beta, "number", self.beta_source),
+            ("Cost of equity", "Equity risk premium (implied)", self.erp, "rate",
+             f"Damodaran, {self.erp_as_of} ({self.erp_source})"),
+            ("Cost of equity", f"Country risk premium ({self.country}, vs US)", self.country_risk_premium, "rate",
+             f"Damodaran, {self.country_table_as_of} ({self.country_table_source})"),
+            ("Cost of equity", "Cost of equity", self.cost_of_equity, "rate", "rf + beta x (ERP + CRP)"),
+            ("Cost of debt", "Interest coverage (TTM EBIT / interest)", d.interest_coverage, "multiple", "SEC EDGAR"),
+            ("Cost of debt", "Synthetic rating", d.rating, "text",
+             f"Damodaran, {d.ratings_as_of} ({d.ratings_source})"),
+            ("Cost of debt", f"Spread ({'ICE BofA ' + d.oas_bucket + ' OAS' if d.spread_source == 'oas' else 'Damodaran'})",
+             d.oas_spread if d.spread_source == "oas" else d.damodaran_spread, "rate",
+             f"FRED, {d.oas_as_of}" if d.spread_source == "oas" else "Damodaran ratings table"),
+            ("Cost of debt", f"Country default spread ({self.country}, vs US)", self.country_default_spread, "rate",
+             "Damodaran country table"),
+            ("Cost of debt", "Pre-tax cost of debt", d.pre_tax_cost_of_debt, "rate", "rf + country spread + credit spread"),
+            ("Cost of debt", "Marginal tax rate", self.tax_rate, "rate", self.tax_rate_source),
+            ("Cost of debt", "After-tax cost of debt", self.after_tax_cost_of_debt, "rate", "Kd x (1 - t)"),
+            ("Capital structure", "Market value of equity", self.market_value_of_equity, "dollar", "Finviz market cap"),
+            ("Capital structure", "Book debt (incl. finance leases)", d.book_total_debt, "dollar",
+             f"SEC EDGAR, {d.balance_sheet_date}"),
+            ("Capital structure", "Market value of debt (incl. finance leases)", d.market_value_of_debt, "dollar",
+             f"Priced from {d.market_value_method}"),
+            ("Capital structure", "Operating leases, capitalized", d.operating_lease_pv, "dollar",
+             "Included in debt" if self.includes_operating_leases else "Not included in debt"),
+            ("Capital structure", "Debt used in WACC", self.market_value_of_debt, "dollar", ""),
+            ("Capital structure", "Equity weight E/(D+E)", self.equity_weight, "rate", ""),
+            ("Capital structure", "Debt weight D/(D+E)", self.debt_weight, "rate", ""),
+            ("WACC", "WACC", self.wacc, "rate", "E/(D+E) x Ke + D/(D+E) x Kd x (1 - t)"),
+        ]
+        return pd.DataFrame(rows, columns=["Section", "Item", "Value", "Format", "Source"])
+
+
+def build_wacc(
+    ticker: str,
+    country: str = DEFAULT_COUNTRY,
+    beta: float | None = None,
+    tax_rate: float | None = None,
+    spread_source: str = "oas",
+    include_operating_leases: bool = True,
+    firm_type: str = "nonfinancial",
+    assumed_maturity_years: float = DEFAULT_ASSUMED_MATURITY_YEARS,
+) -> Wacc:
+    """Cost of Equity, Cost of Debt and WACC for one ticker. `beta` and
+    `tax_rate` override Finviz's beta and the country's marginal tax rate
+    from Damodaran's table; `country` sets the country risk premium (for
+    equity) and default spread (for debt), both relative to the US."""
+    ticker = ticker.strip().upper()
+    notes: list[str] = []
+
+    countries = get_country_risk_table()
+    default_spread_rel, crp_rel = relative_country_premiums(countries, country)
+    if countries.source == "snapshot":
+        notes.append(f"Damodaran's site was unreachable; used the built-in {countries.as_of} country table.")
+
+    try:
+        market = sec_edgar.get_market_data(ticker)
+    except sec_edgar.MarketDataError as e:
+        raise ValuationError(str(e)) from e
+    market_cap = market.get("Market Cap")
+    if not market_cap:
+        raise ValuationError(f"{ticker}: Finviz has no market cap, so equity can't be valued.")
+    if beta is None:
+        beta = market.get("Beta")
+        if beta is None:
+            raise ValuationError(f"{ticker}: Finviz has no beta; enter one as an override.")
+        beta_source = "Finviz (regression beta)"
+    else:
+        beta_source = "override"
+
+    debt = build_cost_of_debt(
+        ticker,
+        country_risk_premium=default_spread_rel,
+        firm_type=firm_type,
+        spread_source=spread_source,
+        assumed_maturity_years=assumed_maturity_years,
+    )
+    notes.extend(debt.notes)
+
+    erp = get_damodaran_erp()
+    if erp.source == "snapshot":
+        notes.append(f"Damodaran's site was unreachable; used the built-in implied ERP of {erp.as_of}.")
+    ke = cost_of_equity(debt.risk_free, beta, erp.erp, crp_rel)
+    if ke <= debt.pre_tax_cost_of_debt + 0.01:
+        notes.append(
+            f"Cost of equity ({ke:.2%}) is barely above, or below, the pre-tax cost of debt "
+            f"({debt.pre_tax_cost_of_debt:.2%}) -- equity should cost more than debt, so the "
+            f"beta ({beta:.2f}) is probably too low; consider an override (e.g. an industry beta)."
+        )
+
+    if tax_rate is None:
+        tax_rate, tax_source = countries.countries[country].tax_rate, f"Damodaran country table ({country})"
+    else:
+        tax_source = "override"
+    kd_after = debt.pre_tax_cost_of_debt * (1 - tax_rate)
+
+    debt_value = debt.market_value_of_debt or 0.0
+    if debt.market_value_of_debt is None:
+        notes.append("No balance-sheet debt found; WACC weights debt at zero.")
+    if include_operating_leases and debt.operating_lease_pv:
+        debt_value += debt.operating_lease_pv
+    wacc = weighted_average_cost_of_capital(market_cap, debt_value, ke, debt.pre_tax_cost_of_debt, tax_rate)
+    total = market_cap + debt_value
+
+    oas_table = fred_data.credit_spreads()
+    matrix = credit_spread_matrix(debt.risk_free, oas_table, get_damodaran_ratings(), default_spread_rel)
+
+    return Wacc(
+        ticker=ticker,
+        country=country,
+        risk_free=debt.risk_free,
+        risk_free_as_of=debt.risk_free_as_of,
+        beta=beta,
+        beta_source=beta_source,
+        erp=erp.erp,
+        erp_as_of=erp.as_of,
+        erp_source=erp.source,
+        country_risk_premium=crp_rel,
+        country_default_spread=default_spread_rel,
+        country_table_as_of=countries.as_of,
+        country_table_source=countries.source,
+        cost_of_equity=ke,
+        debt=debt,
+        tax_rate=tax_rate,
+        tax_rate_source=tax_source,
+        after_tax_cost_of_debt=kd_after,
+        price=market.get("Price"),
+        market_value_of_equity=market_cap,
+        market_value_of_debt=debt_value,
+        includes_operating_leases=include_operating_leases,
+        equity_weight=market_cap / total,
+        debt_weight=debt_value / total,
+        wacc=wacc,
+        credit_matrix=matrix,
+        notes=notes,
+    )
+
+
 def _fmt_b(v: float | None) -> str:
     return "n/a" if v is None else f"${v / 1e9:,.1f}B"
 
@@ -684,3 +1038,13 @@ if __name__ == "__main__":
               f"PV at Kd {_fmt_b(r.operating_lease_pv)}")
         for n in r.notes:
             print(f"  note: {n}")
+        try:
+            w = build_wacc(tk)
+        except (ValuationError, sec_edgar.SecEdgarError, fred_data.FredError) as e:
+            print(f"  WACC: {e}")
+            continue
+        print(f"  Ke = {w.risk_free:.2%} + {w.beta:.2f} x ({w.erp:.2%} + {w.country_risk_premium:.2%}) = "
+              f"{w.cost_of_equity:.2%}   (ERP as of {w.erp_as_of}, {w.erp_source})")
+        print(f"  WACC = {w.equity_weight:.1%} x {w.cost_of_equity:.2%} + {w.debt_weight:.1%} x "
+              f"{w.debt.pre_tax_cost_of_debt:.2%} x (1 - {w.tax_rate:.0%}) = {w.wacc:.2%}   "
+              f"(E {_fmt_b(w.market_value_of_equity)}, D {_fmt_b(w.market_value_of_debt)})")

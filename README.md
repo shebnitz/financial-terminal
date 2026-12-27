@@ -14,10 +14,11 @@ getting it onto GitHub, step by step.
 
 ```
 financial-terminal/
-├── app.py              <- the Streamlit GUI (the only file with UI code)
+├── app.py              <- the Streamlit GUI: Single Company, Comparables, Valuation tabs
 ├── sec_edgar.py         <- the data layer: talks to SEC, builds tables
 ├── fred_data.py          <- risk-free rate + credit spreads from FRED (no key needed)
-├── valuation.py          <- Cost of Debt: synthetic rating, Kd, market value of debt
+├── valuation.py          <- cost of debt, cost of equity, WACC (Valuation tab)
+├── damodaran_snapshot.py <- offline fallback copies of Damodaran's tables
 ├── config.py             <- reads your contact info from .env
 ├── tests/
 │   └── test_sec_edgar.py  <- offline tests for the tricky parsing logic
