@@ -9,7 +9,7 @@ and keep *this* file updated with every future change, the same discipline the o
 followed.
 
 Last synced from the Claude Docs charter (`520a4d43-dd8d-4fb6-a0fb-3c3b090418e4`) at **v1.15
-(2026-12-20)**; maintained directly in this file since then (current: **v1.19, 2026-12-27**). If you change scope, ship a tier, fix a bug, or make a decision worth
+(2026-12-20)**; maintained directly in this file since then (current: **v1.19.1, 2026-12-27**). If you change scope, ship a tier, fix a bug, or make a decision worth
 remembering, update this file in the same commit/session — don't let it drift the way a
 second source of truth always eventually does.
 
@@ -734,6 +734,9 @@ decision gets made:
   KO and T both show β 0.23, giving T a Ke (6.08%) barely above its pre-tax Kd (5.82%) — the
   result now warns when that happens, and the tab has a beta override. 21 new offline tests
   (`tests/test_wacc.py`, including AppTest runs of the tab); 202 passing.
+- **v1.19.1** (2026-12-27) — the desktop launcher now pulls the latest `main` and installs any
+  new requirements before starting the app, so a merged PR is one double-click away from being
+  tested. No app code changed.
 
 ---
 
@@ -778,6 +781,11 @@ As of 2026-12-27 (v1.19), in this repo:
 - **`.gitignore`** — excludes virtualenvs, `__pycache__`, `.cache/` (the SEC response cache),
   `.env`, editor/OS clutter, `.pytest_cache/`.
 - **`Launch Financial Terminal.bat`** — a double-click launcher (v1.5), not covered by tests.
+  Since v1.19.1 it updates itself before starting: `git checkout main`, `git pull --ff-only`,
+  `pip install -r requirements.txt`, then `streamlit run` via the `.venv` Python (each step
+  falls back to the local copy if it fails). The whole script sits in one `( … )` block so a
+  pull that rewrites the .bat mid-run can't break it; `.gitattributes` pins `*.bat` to CRLF.
+  The owner's desktop icon should be a *shortcut* to this file, not a copy.
 - **`README.md`** (3,324 bytes) — project overview, file map, how the data layer works, how to
   extend it. Points beginners to `SETUP_GUIDE.md` first.
 - Teaching guides: `SETUP_GUIDE.md`, `TIER1_GUIDE.md` through `TIER5_GUIDE.md`, `TIER7_GUIDE.md`,
