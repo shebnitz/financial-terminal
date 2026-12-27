@@ -670,8 +670,8 @@ decision gets made:
   `DebtCurrent`) and one balance tagged twice (IBM) aren't double-counted. Closes the ORCL gap:
   its non-current debt is `LongTermNotesAndLoans` ($124,927M at 2026-11-30) /
   `LongTermNotesPayable` ($122,342M FY2026), so ORCL Total debt goes from ~$10B to $145.4B. KO
-  and T showed a blank Long-term debt row before (they report only the combined
-  debt-plus-leases tag); fixed. Purchases of investments now tries
+  (every period) and T (every quarter) showed a blank Long-term debt row before (they report
+  only the combined debt-plus-leases tag); fixed. Purchases of investments now tries
   `PaymentsToAcquireMarketableSecurities` before the AFS tag — GOOGL was blank and AMZN was
   understated ~40x ($1.4B note figure vs. $54.8B cash-flow line, FY2025). GOOG's
   Maturities/sales "open gap" from v1.14 turned out to be already covered by
