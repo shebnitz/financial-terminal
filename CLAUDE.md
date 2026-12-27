@@ -1,0 +1,910 @@
+# CLAUDE.md — Financial Terminal: Project Blueprint & Charter
+
+**This file is the canonical, turnkey source of truth for this project.** It exists so that
+Claude Code (or any other LLM, or a human picking this up cold) can open this repo and have
+everything needed to keep building without re-deriving context: the full charter, every
+decision made and why, what's built, what's left, what's still open, and how the owner likes to
+work. It supersedes the Claude Docs charter as the living document — see Section 0 for why,
+and keep *this* file updated with every future change, the same discipline the old charter
+followed.
+
+Last synced from the Claude Docs charter (`520a4d43-dd8d-4fb6-a0fb-3c3b090418e4`) at **v1.15
+(2026-12-20)**. If you change scope, ship a tier, fix a bug, or make a decision worth
+remembering, update this file in the same commit/session — don't let it drift the way a
+second source of truth always eventually does.
+
+---
+
+## 0. Why this file exists, and how to use it
+
+The project owner is a professional financial analyst / economic researcher with a
+trading account, who is also learning Python, Git, and GitHub by building this project. The
+project has two purposes, stated by the owner from the start: (1) build a genuinely useful free
+financial-data terminal, and (2) learn Python/VS Code/GitHub along the way.
+
+As of **2026-12-26**, the owner is weighing a switch from this Claude Docs + Cowork-style session
+(file edits proxied through a device bridge: stage → edit → commit → verify, with no direct
+`device_bash` on his machine) to **Claude Code running directly in this repo**, specifically
+to speed up the build. Claude Code's convention of auto-loading a `CLAUDE.md` at the repo root
+as persistent project context is *exactly* the mechanism the owner asked for when he said the
+charter needs to be "the best possible source for a turnkey blueprint to hand off to another
+LLM, or in the event it needs to start from scratch." That's why this file exists, why it's
+named `CLAUDE.md` rather than `CHARTER.md`, and why it lives at the repo root instead of in
+Claude's own Docs product.
+
+**How to use this file, if you're an LLM picking this project up for the first time:**
+1. Read Section 1 in full — it is the project charter, reproduced faithfully. It is long on
+   purpose. Don't skim it; the field-by-field tag tables in particular are load-bearing.
+2. Read Section 2 (current state) and Section 3 (what's left) to know where to pick up.
+3. Read Section 4 (known gaps) before you assume a field "should" have data — some genuinely
+   don't, for company-specific tagging reasons already diagnosed.
+4. Read Section 5 (working conventions) before you touch code — the owner has specific, explicit
+   preferences about process (branches, PRs, who types the code, when to propose vs. build).
+5. Section 6 catalogs the existing teaching-style guides. They're historical — see that
+   section for whether to keep writing them.
+
+**What changed vs. the old process:** the charter used to live as a Claude Doc and get updated
+by Claude through a docs-editing API. Going forward (if the owner adopts Claude Code), **this
+markdown file is the one to edit** — plain file edits, same as the code. The Claude Doc isn't
+being deleted; see Section 9 for the recommendation on what happens to it.
+
+---
+
+## 1. The Project Charter (full text)
+
+> Everything in this Section 1 is reproduced from the Claude Docs charter as of v1.15
+> (2026-12-20), as faithfully as a markdown transcription allows. Tables and checklists are
+> the charter's actual content, not a paraphrase. Section numbers below match the original
+> charter's own section numbers for easy cross-reference.
+
+### 1.1 Executive Summary & Project Scope
+
+**Status as of this charter:** the first working slice is built and running — `sec_edgar.py`
+looks up any ticker's CIK, fetches its XBRL company facts, and builds a table for one of the
+three statements; `app.py` is the Streamlit GUI on top of it (ticker box, statement picker,
+CSV export); an offline test suite (3 tests, at charter-creation time — now 117) verifies the
+trickier parsing logic without touching the network. The owner has it running end-to-end and is
+partway through setting up Git/GitHub.
+
+**Purpose of this charter:** before writing more code, lock down the design of the two next
+major features the owner wants — (1) a full field library with on/off toggles and named presets,
+and (2) a 10-company peer comparison panel — so both get built once, correctly, instead of
+iterated on blind.
+
+(In practice the charter kept growing well past those two features — see the Version History
+in 1.12 — but that original purpose is why the document exists at all and why it's structured
+as a field-by-field spec rather than a narrative.)
+
+### 1.2 Guiding Principles & Constraints
+
+1. **Free tools only, two sources now.** SEC EDGAR's XBRL API stays the primary source for
+   every financial-statement line item — no Bloomberg, no paid Financial Modeling Prep tier,
+   no paid API keys of any kind. Market-data fields SEC simply doesn't carry (Market cap,
+   Beta, P/E, P/B, P/S) come from Finviz via the `finvizfinance` package instead: also free,
+   but an unofficial scraper against Finviz's website rather than a sanctioned API. It's used
+   sparingly, cached the same way SEC calls are, and every field it supplies is labeled
+   Finviz-sourced in the UI so the owner always knows which numbers are SEC-official and which
+   aren't.
+2. **SEC fair-access policy, respected by design.** Every request carries a real name + email
+   in its User-Agent (`config.py` / `.env`), and responses are cached to disk (12-hour TTL) so
+   the app never re-hammers SEC's servers on every Streamlit rerun. SEC's own guidance asks for
+   a soft ceiling of roughly 10 requests/second; the peer comparison panel (Section 1.5) is
+   designed around staying well under that.
+3. **Learning-first, not just working.** Every feature is also a lesson: code favors clarity
+   over cleverness, the data layer (`sec_edgar.py`) stays completely ignorant of the GUI so it
+   can be tested and reasoned about on its own, and every roadmap tier (Section 1.7) maps to
+   specific Python and Git concepts (Section 1.8).
+4. **Local-first scope — now provisional, not permanent.** The app runs on the owner's machine via
+   VS Code today. His GitHub repo is already public, which is the one prerequisite for free
+   deployment via Streamlit Community Cloud later — so this constraint can change (Section
+   1.9), though there's no active plan to deploy yet.
+
+> **Note for whoever builds next:** principle 3 ("learning-first, code gets written and
+> explained, not just handed over") is the one principle in direct tension with the owner's stated
+> reason for considering Claude Code — speed. See Section 9 for how this tension should
+> probably resolve.
+
+### 1.3 Data Architecture: Full Field Taxonomy & Coverage Matrix
+
+This is the field-by-field spec: every line item the app surfaces, the candidate XBRL tag(s)
+tried for it (in order — first tag with data for a given period wins; later tags are
+fallbacks, not replacements), and whether it was already built at charter-creation time ("New"
+= planned at charter time, since built; "Built" = already working before the charter existed).
+All of it is implemented in `sec_edgar.py`'s `STATEMENTS` dict now, modulo the gaps noted in
+Section 4.
+
+#### Balance Sheet
+
+| Field | Candidate XBRL tag(s) | Status |
+|---|---|---|
+| Cash and cash equivalents | `CashAndCashEquivalentsAtCarryingValue`, `Cash` | Built |
+| Short-term investments | `ShortTermInvestments`, `MarketableSecuritiesCurrent` | Built |
+| Accounts receivable, net | `AccountsReceivableNetCurrent` | New |
+| Inventory | `InventoryNet` | New |
+| Prepaid expenses & other current assets | `PrepaidExpenseAndOtherAssetsCurrent` | New |
+| **Total current assets** | `AssetsCurrent` | Built |
+| Property and equipment, net | `PropertyPlantAndEquipmentNet` | Built |
+| Operating lease right-of-use assets | `OperatingLeaseRightOfUseAsset` | New |
+| Goodwill | `Goodwill` | New |
+| Intangible assets, net | `FiniteLivedIntangibleAssetsNet` | New |
+| Long-term investments | `LongTermInvestments` | New |
+| Deferred tax assets | `DeferredTaxAssetsNetNoncurrent` | New |
+| Other non-current assets | `OtherAssetsNoncurrent` | New |
+| **Total assets** | `Assets` | Built |
+| Accounts payable | `AccountsPayableCurrent` | New |
+| Accrued and other current liabilities | `AccruedLiabilitiesCurrent` | New |
+| Operating lease liabilities, current | `OperatingLeaseLiabilityCurrent` | New |
+| Long-term debt, current portion | `LongTermDebtCurrent` **+ `NotesPayableCurrent` fallback (added v1.15, see 1.12)** | New |
+| **Total current liabilities** | `LiabilitiesCurrent` | Built |
+| Long-term debt | `LongTermDebtNoncurrent`, `LongTermDebt` | Built |
+| Operating lease liabilities, non-current | `OperatingLeaseLiabilityNoncurrent` | New |
+| Deferred tax liabilities | `DeferredTaxLiabilitiesNoncurrent` | New |
+| Other long-term liabilities | `OtherLiabilitiesNoncurrent` | New |
+| **Total liabilities** | `Liabilities` | Built |
+| Common stock & additional paid-in capital | `AdditionalPaidInCapital` | New |
+| Accumulated other comprehensive income (loss) | `AccumulatedOtherComprehensiveIncomeLossNetOfTax` | New |
+| Retained earnings | `RetainedEarningsAccumulatedDeficit` | New |
+| **Total stockholders' equity** | `StockholdersEquity` | Built |
+| **Total liabilities and equity** | `LiabilitiesAndStockholdersEquity` | Built |
+
+#### Income Statement
+
+| Field | Candidate XBRL tag(s) | Status |
+|---|---|---|
+| Total revenue | `Revenues`, `RevenueFromContractWithCustomerExcludingAssessedTax` | Built |
+| Cost of revenue | `CostOfRevenue` | Built |
+| Gross profit | `GrossProfit` | Built |
+| Research and development | `ResearchAndDevelopmentExpense` | Built |
+| Sales and marketing | `SellingAndMarketingExpense` | New |
+| General and administrative | `GeneralAndAdministrativeExpense` | New |
+| Selling, general and administrative (combined) | `SellingGeneralAndAdministrativeExpense` | Built |
+| Total operating expenses | `CostsAndExpenses` | New |
+| Operating income | `OperatingIncomeLoss` | Built |
+| Interest income | `InvestmentIncomeInterest` | New |
+| Interest expense | `InterestExpense` (**split by the 2024 taxonomy update — see 1.12 v1.14**) | New |
+| Other income (expense), net | `NonoperatingIncomeExpense` | New |
+| Income before taxes | `IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest` | New |
+| Provision for income taxes | `IncomeTaxExpenseBenefit` | New |
+| **Net income** | `NetIncomeLoss` | Built |
+| EPS, basic | `EarningsPerShareBasic` | New |
+| EPS, diluted | `EarningsPerShareDiluted` | Built |
+| Weighted avg. shares, basic | `WeightedAverageNumberOfSharesOutstandingBasic` | New |
+| Weighted avg. shares, diluted | `WeightedAverageNumberOfDilutedSharesOutstanding` | New |
+
+> Weighted avg. shares (basic and diluted) are the only two fields in the entire codebase
+> flagged `additive=False` on their `LineItem` — see 1.12 v1.13 for why, and don't flip this
+> without reading that entry: summing a share count across quarters isn't a real number.
+
+#### Cash Flow Statement
+
+| Field | Candidate XBRL tag(s) | Status |
+|---|---|---|
+| Depreciation and amortization | `DepreciationDepletionAndAmortization` (**plus plain `Depreciation` fallback — see 1.12 v1.14**) | New |
+| Stock-based compensation | `ShareBasedCompensation` | New |
+| Deferred income taxes | `DeferredIncomeTaxExpenseBenefit` | New |
+| **Net cash from operating activities** | `NetCashProvidedByUsedInOperatingActivities` | Built |
+| Capital expenditures | `PaymentsToAcquirePropertyPlantAndEquipment` | Built |
+| Purchases of investments | `PaymentsToAcquireInvestments` | New |
+| Maturities/sales of investments | `ProceedsFromSaleMaturityAndCollectionsOfInvestments` (**plus the AFS-securities fallback — see 1.12 v1.14**) | New |
+| Acquisitions, net of cash acquired | `PaymentsToAcquireBusinessesNetOfCashAcquired` | New |
+| **Net cash from investing activities** | `NetCashProvidedByUsedInInvestingActivities` | Built |
+| Repurchases of common stock | `PaymentsForRepurchaseOfCommonStock` | New |
+| Proceeds from debt issuance | `ProceedsFromIssuanceOfLongTermDebt` | New |
+| Repayments of debt | `RepaymentsOfLongTermDebt` | New |
+| **Net cash from financing activities** | `NetCashProvidedByUsedInFinancingActivities` | Built |
+| Effect of exchange rate changes | `EffectOfExchangeRateOnCashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents` | New |
+| **Net change in cash** | `CashAndCashEquivalentsPeriodIncreaseDecrease` | Built |
+
+#### Derived metrics (computed, not fetched)
+
+| Metric | Formula |
+|---|---|
+| Gross margin % | Gross profit / Total revenue |
+| Operating margin % | Operating income / Total revenue |
+| Net margin % | Net income / Total revenue |
+| Free cash flow | Net cash from operating activities − Capital expenditures |
+| **Total debt** | Long-term debt + Long-term debt, current portion |
+| Debt / equity | Total debt / Total stockholders' equity |
+| Current ratio | Total current assets / Total current liabilities |
+| LT (non-current) liabilities | `LiabilitiesNoncurrent` tag when reported; else Total liabilities − Total current liabilities |
+
+> **Total debt is still under-inclusive.** v1.19 of the version history (planning only, not
+> shipped) calls for folding in Short-term debt/borrowings and Finance lease liabilities too,
+> so Total debt reflects the fullest interest-bearing figure available. This has **not been
+> built** — see Section 3 (what's left) and Section 4 (known gaps, ORCL specifically).
+
+#### Market data (Finviz-sourced, via `finvizfinance`'s `stock_fundament()`)
+
+| Field | Source field |
+|---|---|
+| Market cap | `Market Cap` |
+| Beta | `Beta` |
+| P/E | `P/E` |
+| P/B | `P/B` |
+| P/S | `P/S` |
+
+### 1.4 Field Toggles & Presets
+
+Individual per-field toggles (grouped checkboxes by statement section, replacing an original
+flat multiselect) plus five named presets:
+
+| Preset | Fields included |
+|---|---|
+| Concise | Total revenue, Net income, Total assets, Total debt, Total stockholders' equity, Net cash from operating activities, Free cash flow, Cash and cash equivalents, Capital expenditures, Depreciation and amortization, Interest expense, Operating income, Total operating expenses |
+| Full | Every field in Section 1.3 |
+| Free Cash Flow Mode | Total revenue, Net income, Net cash from operating activities, Capital expenditures, Free cash flow |
+| Profitability Mode | Total revenue, Gross profit, Gross margin %, Operating income, Operating margin %, Net income, Net margin %, EPS diluted |
+| Leverage Mode | Total assets, Total liabilities, Total debt, Total stockholders' equity, Debt/equity, Cash and cash equivalents |
+
+Preset composition was confirmed as-is (2026-09-20) — see Section 1.9 for that decision
+record. The `Preset` structure (a small `dataclass`, matching `LineItem`'s style) lives in
+`sec_edgar.py` next to `STATEMENTS`, since it's still data about fields, not GUI code — and
+it's state-managed via `st.session_state` so a chosen preset survives switching statements.
+
+### 1.5 Comparables Analysis Specification
+
+Shipped as the **"Comparables Analysis" tab** (renamed from the originally-planned "Peer
+Comparison" — the owner supplied a real comps-table screenshot to match, so a fixed-shape
+`build_comparables_table()` shipped instead of the more open-ended `build_peer_comparison()`
+originally sketched).
+
+**Data model** — Price / Market Cap / EV across the top; Sales / EBITDA / EBIT / Earnings
+(all TTM) / Beta in the middle; EV/Sales, EV/EBITDA, EV/EBIT, P/E on the right; Average row at
+the bottom (no Median — see below). Up to 10 tickers at once.
+
+- **P/E basis** (resolved 2026-09-27, logged 2026-09-28): P/E in this table is computed as
+  Market cap / Earnings (TTM) from EDGAR data, **not** pulled from Finviz's own P/E figure —
+  kept consistent with the other three multiples, all of which are EDGAR-derived.
+- **v1.1** (2026-09-27): added the data model itself (Price/Market Cap/TEV at the time;
+  Sales/EBITDA/EBIT/Earnings as TTM; EV/Sales, EV/EBITDA, EV/EBIT, P/E).
+- **v1.2** (2026-09-28): renamed the TEV column to **EV**, added a **Beta** column with an
+  **Average-only** summary row (explicitly no Median), and fixed a `finvizfinance` parsing bug
+  that was crashing every single ticker lookup.
+
+**Fetch strategy:** sequential, not concurrent — one ticker at a time with a progress bar
+(`st.progress`), reusing the existing on-disk cache so a company already looked up in the
+Single Company tab doesn't get re-fetched. Deliberately not using threading/concurrency here
+at spec time: it would finish faster, but it also multiplies the risk of tripping SEC's rate
+limits and adds a layer of Python the owner hadn't learned yet — flagged as a good Tier 5 stretch
+goal rather than a Tier 3 requirement. (**It was in fact built later, concurrently, in v1.7 —
+see Section 1.7, Tier 5 — bounded by `MAX_COMPARABLES_WORKERS` and a shared rate limiter.**)
+
+**Partial failures:** one bad ticker (typo, delisted company, no data for that field) shows as
+a blank/error for that column only — never crashes the whole panel or blocks the other 9
+companies from displaying.
+
+**Period alignment:** align by MRQ (most recently reported quarter) for each company, not by
+matching fiscal year — judged too volatile company to company. A company whose MRQ is a 10-K
+period gets computed an implied Q4 (full-year total minus already-reported quarters) and a
+star marker in the grid, since that period's duration-type figures are annual totals, not one
+quarter; this falls back to a starred annual total only when Q1–Q3 data is unavailable.
+
+**Output:** the side-by-side table on screen, plus one CSV export of the full grid (same
+`st.download_button` pattern as the Single Company tab, just wider).
+
+**Known gap vs. original spec:** a shared Quarterly/TTM period-mode toggle (for both Single
+Company and Comparables Analysis) was specced but **not built** — Comparables Analysis is
+TTM-only, with no toggle, and Single Company has its own separate Annual/Quarterly control
+(Tier 4) rather than a shared one. Not currently prioritized; flag it if the owner brings it up.
+
+### 1.6 Technical Architecture
+
+**What exists today:**
+- `config.py` — reads SEC contact info from `.env`
+- `sec_edgar.py` — the data layer: CIK lookup, company facts fetch + disk cache, the
+  `STATEMENTS` tag map, `build_statement()`
+- `app.py` — the Streamlit GUI: ticker input, statement picker, quarter slider, row
+  multiselect, CSV export
+- `tests/test_sec_edgar.py` — offline tests against hand-built fake SEC data
+- `sec_edgar.py`'s Comparables Analysis additions (v1.1) — `get_market_data()` (Finviz, via
+  `finvizfinance`), `_company_period_is_annual_only()`, `_ttm_sum()`,
+  `build_comparables_table()`, `comparables_field_formats()`; `tests/test_comparables.py`
+- `app.py`'s Comparables Analysis tab (v1.1) — `st.tabs(["Single Company", "Comparables
+  Analysis"])`, its own ticker input, progress bar, per-ticker error warnings, CSV export;
+  `tests/test_app_comparables.py`
+- `sec_edgar.py`'s Tier 4 additions (v1.3) — `period_type` param on
+  `build_statement()`/`_quarterly_points()` (Annual 10-K vs Quarterly 10-Q), retry-with-backoff
+  in `_get_json()` for network errors/429/5xx; `tests/test_period_type.py`,
+  `tests/test_error_handling.py`
+- `app.py`'s Period type radio (v1.3) — Quarterly (10-Q) / Annual (10-K) choice on the Single
+  Company tab, relabeled period-count slider, annual-mode empty-result warning
+- `app.py`'s Dollar units toggle (v1.4) — $ millions / $ billions radio next to Period type;
+  scales every dollar line item except EPS and share counts (via `field_units()`), fixes an
+  EPS-rounding display bug, scales the CSV export to match
+- `app.py`'s Trend chart (v1.5) — a "Metric to chart" selectbox plus `st.line_chart` under the
+  Single Company table, scaled consistently with the millions/billions toggle via the pure
+  `_trend_series()` helper
+- (Not listed in this bullet list at charter-read time, but shipped per the version history
+  and confirmed in code this session: the Tier 7 TTM column, the Tier 8 Growth % toggle, Tier
+  5's concurrent comparables fetching, and the Tier 2 Preset/toggle system.)
+
+**What Tiers X+ would add** (as specced; cross-check against Section 1.7/Section 3 for actual
+ship status):
+- A `Preset` structure mapping preset names to field lists — lives in `sec_edgar.py`, next to
+  `STATEMENTS` *(shipped, Tier 2)*
+- A `build_peer_comparison(tickers, statement, fields, period_end)` function in `sec_edgar.py`,
+  built on top of `build_statement()` *(superseded by `build_comparables_table()`, Tier 3)*
+- In `app.py`: `st.tabs(["Single Company", "Peer Comparison"])`, grouped sidebar checkboxes,
+  preset `st.selectbox` *(shipped under the "Comparables Analysis" name, Tier 3)*
+- A period-mode parameter (Quarterly / TTM) on `build_statement()` and
+  `build_peer_comparison()`, plus a helper that computes an implied quarter — used for both
+  TTM math and 10-K-only MRQ periods *(the implied-quarter helper shipped as part of Tier 3's
+  MRQ alignment; the general TTM column shipped as Tier 7; the shared Quarterly/TTM toggle
+  across both tabs did not ship — see the gap noted at the end of Section 1.5)*
+
+**What deliberately isn't built yet:** the data layer's `_quarterly_points()`/
+`build_statement()` functions are the foundation everything else (TTM, growth %, comparables)
+is built on top of — resist the urge to build a parallel path for a new feature; extend these.
+
+### 1.7 Feature Roadmap (Tiers)
+
+All of the following have shipped except where noted. Status markers reflect the charter's own
+checklist checkmarks plus the version-history entries in 1.12.
+
+**Tier 1 — Full Field Taxonomy + Derived Metrics** *(shipped)*
+- [x] Remove the accidentally-cloned `finvizfinance` folder from the project and add
+  `finvizfinance` to `requirements.txt` as a normal pip dependency instead
+- [x] Expand `STATEMENTS` to the full field list in Section 1.3, including LT (non-current)
+  liabilities
+- [x] Add a derived-metrics layer (gross/operating/net margin, free cash flow, total debt,
+  debt/equity, current ratio, LT liabilities)
+- [x] Extend the offline test suite to cover the new fields and derived metrics
+
+**Tier 2 — Field Toggle & Preset System** *(shipped)*
+- [x] Build the `Preset` data structure and the 5 presets in Section 1.4
+- [x] Replace the flat multiselect with grouped checkboxes per statement section
+- [x] Wire up the preset selectbox and session_state persistence per statement
+
+**Tier 3 — Comparables Analysis** *(shipped, v1.1/v1.2, with one noted gap)*
+- [x] Add the "Comparables Analysis" tab (renamed from the originally-planned "Peer
+  Comparison") and up-to-10-ticker input — done 2026-09-27
+- Superseded 2026-09-27: `build_comparables_table()` shipped instead of the more open-ended
+  `build_peer_comparison()` originally sketched, per the owner's real comps-table screenshot. v1.2
+  (2026-09-28) renamed TEV to EV and added the Beta column/Average row, plus a `finvizfinance`
+  parsing-bug fix.
+- [x] Integrate `finvizfinance` for Market cap / Beta / P/E / P/B / P/S, clearly labeled as
+  Finviz-sourced in the UI
+- [x] Sequential fetch with progress bar and per-ticker error isolation
+- [x] Align by MRQ; compute implied Q4 for companies whose MRQ is a 10-K period (star-marked),
+  falling back to a starred annual total only when Q1–Q3 data is unavailable
+- [ ] Add a Quarterly / TTM period-mode toggle, shared by Single Company and Comparables
+  Analysis — **NOT done as of v1.1**; Comparables Analysis is TTM-only (no toggle), Single
+  Company has its own separate period-type control (see Tier 4), not a shared one
+- [x] CSV export of the comparison grid
+
+**Tier 4 — Polish & Robustness** *(shipped, v1.3)*
+- [x] Annual (10-K) vs. quarterly (10-Q) toggle — done 2026-09-28: Single Company tab only;
+  Comparables Analysis still has no period-type choice of its own
+- [x] Clearer error messages (bad ticker, SEC downtime, rate-limit backoff) — done 2026-09-28:
+  `_get_json()` retries a network failure, SEC 5xx, or SEC 429 (respecting Retry-After) with
+  exponential backoff before raising a plain-English `SecEdgarError`; 404/403 fail immediately,
+  never retried
+- [x] Handle the fiscal-period-alignment decision from Section 1.9 once it's made — done:
+  already satisfied by Tier 3's MRQ alignment + star-marking; confirmed 2026-09-28, no new
+  Tier 4 work needed
+
+**Tier 5 — Stretch Goals** *(shipped)*
+- [x] Simple trend chart for one metric over time (`st.line_chart`) — done (v1.5)
+- [x] Concurrent/multithreaded peer fetching (with rate-limit safeguards) — done (v1.7)
+- [ ] Multipage Streamlit restructure — **not done**
+- [ ] Swap the JSON file cache for SQLite — **not done**
+- Long-term direction (The owner's own framing, 2026-10-05): eventually push this toward something
+  as close as possible to a Bloomberg Terminal, with as much agentic functionality as the
+  free-data constraint allows — e.g. an MCP server (`edgartools` was the concrete example
+  discussed) or a similar LLM-tool layer wired into the app itself, not just used to help build
+  it. Explicitly deferred: the near-term priority stays establishing the most accurate free
+  data foundation possible (Tiers 1–4) before adding any agentic layer on top. *(See Section
+  1.11, Long-Term Vision, for the fuller version of this.)*
+
+**Tier 6 — Valuation Engine (Cost of Debt / Cost of Equity / WACC)** *(PLANNING ONLY — nothing
+shipped as code)*
+Bumped ahead of the remaining Tier 5 stretch items per the owner's priority call (v1.8,
+2026-10-23). v1.9 (2026-10-24) added two checklist items specifically: a standalone Short-term
+debt/borrowings line item and Finance lease liabilities, both meant to be folded directly into
+the Total debt formula (Section 1.3) so it reflects the fullest interest-bearing debt figure
+available — **this is the still-open expansion** referenced in Section 1.3's note and Section
+4's ORCL gap. No `TIER6_GUIDE.md` exists (consistent with this tier being planning-only).
+
+**Tier 7 — TTM Column** *(shipped, v1.10, with two real bugs found and fixed post-ship)*
+- [x] TTM column added to Income Statement and Cash Flow Statement tables, quarterly mode only
+- [x] Derived metrics (margins, Free cash flow, …) recomputed from TTM-summed inputs, not
+  averaged
+- [x] Balance Sheet and Annual mode correctly excluded
+- [x] TTM always reflects the real trailing four quarters, independent of the "How many recent
+  quarters?" display slider
+- [x] Honest partial TTM for a company with fewer than four quarters of history (no padding),
+  matching the precedent `_ttm_sum()` set in Tier 3
+- [x] Trend chart updated to exclude the TTM column from the charted line — it's a summary, not
+  a real point in time
+- [x] CSV export carries the TTM column through automatically, matching the screen
+
+Two real bugs were found and fixed after shipping (both documented in `TIER7_GUIDE.md` and the
+version history, 1.12): (1) the undisclosed-Q4 derivation was grabbing a discrete quarter's
+value instead of a running nine-month cumulative total when a company tagged both — overstated
+derived Q4 by ~2.8x for MSFT before the fix (v1.12); (2) the same FY-minus-9-month derivation
+was wrongly applied to share counts, which don't accumulate like dollar flows — fixed by adding
+an `additive` flag to `LineItem` (default `True`), set `False` only on the two
+Weighted-avg-shares fields (v1.13).
+
+**Tier 8 — Growth % Chart Toggle** *(shipped, v1.11)*
+- [x] Chart view toggle (Value / Growth %) added to the existing Trend chart, not a second
+  chart
+- [x] Growth basis (QoQ / YoY) selectable in Quarterly mode, both computed via pandas
+  `pct_change`
+- [x] Annual mode skips the Growth basis picker — one period back is already one year back
+  there
+- [x] TTM column excluded from the growth series, same as the Trend chart's Value view
+- [x] Missing-prior-period comparisons dropped rather than shown as a fake 0% or infinite
+  change
+- [x] Helpful empty-state messaging distinguishes "not enough quarters fetched for YoY" from
+  "every comparison came back empty"
+- [x] Percent-of-a-percent-row semantics documented (a margin's own value change, not a
+  percentage-point move)
+
+### 1.8 Learning Objectives
+
+| Tier | Python concepts | Git/GitHub practice |
+|---|---|---|
+| Tier 1 | Dataclasses (already used for `LineItem`), dictionaries, list comprehensions | `git checkout -b feature/full-field-taxonomy`, commit, push, open a pull request into `main`, merge it |
+| Tier 2 | More dataclasses, `st.session_state`, nested data structures (dict of dicts) | Same branch→commit→PR→merge cycle, on `feature/toggle-presets` |
+| Tier 3 | Functions with multiple return shapes, loops with per-item error handling (`try`/`except` inside a loop) | `feature/peer-comparison`, plus practice reviewing your own PR diff before merging |
+| Tier 4 | Enums or string constants, defensive coding (validating input before using it) | Smaller, more frequent branches — one per polish item |
+| Tier 5 | Threading/concurrency (`concurrent.futures`), SQL basics (if SQLite is picked up) | Same workflow, by now second nature |
+
+### 1.9 Open Questions (all resolved as of this charter)
+
+1. **Preset composition** — do the 5 presets and their field sets in Section 1.4 look right?
+   *Resolved 2026-09-20: confirmed as-is (Concise, Full, Free Cash Flow Mode, Profitability
+   Mode, Leverage Mode).*
+2. **Annual vs. quarterly in peer comparison** — *Resolved 2026-09-20: 10-K support ships at
+   Tier 4, not required for Tier 3's launch.*
+3. **Fiscal-year misalignment** — align by "most recently reported quarter" per company, or by
+   matching calendar quarter? *Resolved 2026-09-20: align by MRQ, not matching fiscal year —
+   FY-to-FY was judged too volatile company to company. A company whose MRQ is a 10-K period
+   gets a star marker in the peer grid, since that period's duration-type figures are annual
+   totals, not one quarter.*
+4. **Deployment** — *Resolved 2026-09-20: the GitHub repo is already public, the prerequisite
+   for free deployment via Streamlit Community Cloud. Section 1.2's "local-first" constraint is
+   now provisional, not permanent — no immediate move to deploy, but nothing blocks it later.*
+5. **Comparables Analysis P/E basis and tab naming** — *Resolved 2026-09-27: built directly per
+   the owner's explicit "update the code, plan, and charter accordingly" request (screenshot
+   supplied), rather than flagged first per the usual working-agreement sequencing (Section
+   1.10) — logged after the fact for visibility.* See Section 1.5 for the resolution itself.
+
+No open questions remain unresolved in the charter as of v1.15. If new ones come up, log them
+here (in this file, going forward) the same way, with a resolution note once decided — don't
+let them live only in chat history.
+
+### 1.10 Working Conventions & Preferences
+
+These are the owner's explicit process preferences. They matter as much as the technical content —
+read Section 9 (the Claude Code recommendation) for how to adapt the ones that were specific to
+the old collaboration style:
+
+1. Scope changes get proposed and recorded here (in this file, going forward), before any code
+   changes — the roadmap in Section 1.7 is the single source of truth for what's next.
+2. Every new function in `sec_edgar.py` gets an offline test before a feature is called "done,"
+   matching the pattern already established.
+3. The owner drives the terminal and VS Code himself for each build step; code gets written and
+   explained, not just handed over — consistent with how the initial build and setup guide were
+   done. **(This is the principle most directly in tension with "ramp up the speed of building
+   out the app" — see Section 9.)**
+4. Claude proposes designs and flags open questions (Section 1.9); the owner decides and approves
+   scope before building begins on a tier.
+5. Nothing syncs to GitHub automatically — `git add`/`commit`/`push` only happens when the owner
+   runs it. Since the repo is public, double-check `.env` never shows up as tracked (`git
+   status`) before any push.
+
+### 1.11 Long-Term Vision
+
+The owner's own framing (2026-10-05, reaffirmed 2026-10-23 when this section was added at v1.6):
+push this toward something as close as possible to a **Bloomberg-style terminal**, with as much
+agentic functionality as the free-data constraint allows. Added to the charter as "planning
+only — nothing shipped as code" at v1.6; it remains planning-only.
+
+**The four pillars** discussed:
+- **Charts** — TradingView widgets (free tier) for price/volume charting, embedded in the app
+- **Options** — analysis via yfinance-adjacent free APIs, likely as a dedicated "Options Lab"
+  view/artifact
+- **Economic indicators** — Leading/Coincident/Lagging indicator tracking, likely paired with a
+  "Macro Tracker" Google Sheet rather than built entirely inside the app
+- **Analyst consensus / news sentiment** — via `finvizfinance`/`yfinance`-adjacent free sources
+
+**Budget ladder:** capped at **$99/month** for any paid component of this vision (none has been
+adopted yet — everything shipped so far is free).
+
+**Phased roadmap** (high-level, resequenceable) and a short list of open questions specific to
+this long-term vision exist in the original charter but were not re-transcribed verbatim into
+this file — if you pick up long-term-vision work, read the live Claude Docs charter's Section
+11 directly (or ask the owner to confirm current priority) before committing to a specific build
+order, since this section is explicitly speculative and was never prioritized against Tiers
+1–8.
+
+**Explicitly deferred, as of the most recent restatement:** establishing the most accurate free
+data foundation possible (Tiers 1–4, all shipped) before adding any agentic layer on top. No
+work has started on any of the four pillars, an MCP server, or an LLM-tool layer wired into the
+app itself.
+
+### 1.12 Version History
+
+The charter's own change log, reproduced verbatim — this is the project's full decision log
+and should be extended (in this file, going forward) every time something ships or a real
+decision gets made:
+
+- **v1.0** (2026-09-18) — initial charter.
+- **v1.1** (2026-09-27) — adds the Comparables Analysis data model (Price/Market Cap/TEV,
+  Sales/EBITDA/EBIT/Earnings as TTM, EV/Sales/EV/EBITDA/EV/EBIT/P-E) to Section 1.5 and Tier
+  3's checklist, per the owner's real comps-table screenshot.
+- **v1.2** (2026-09-28) — renames the TEV column to EV, adds a Beta column (with an
+  Average-only summary row — no Median) to the Comparables Analysis table, and patches a
+  `finvizfinance` parsing bug that was crashing every single ticker lookup.
+- **v1.3** (2026-09-28) — adds Annual (10-K) vs. Quarterly (10-Q) `period_type` support to
+  Single Company (Section 1.5's Data Architecture and the Tier 4 checklist), and
+  retry-with-backoff error handling for SEC network failures, rate-limiting, and server errors.
+- **v1.4** (2026-10-04) — adds a $ millions / $ billions display + export toggle (a new "Dollar
+  units" radio next to Period type) on the Single Company tab; every dollar-denominated line
+  item scales, EPS and share counts don't, and a pre-existing bug where EPS was rounding to
+  whole dollars got fixed along the way.
+- **v1.5** (2026-10-11) — adds a Trend chart (one metric over time, `st.line_chart`) to the
+  Single Company tab per Tier 5's stretch-goal list, plus a "Launch Financial Terminal.bat"
+  one-click launcher (not part of the app's test suite).
+- **v1.6** (2026-10-23) — adds Section 1.11, the Long-Term Vision for a Bloomberg-style
+  terminal (charts, options analysis, economic indicators, analyst consensus/news sentiment),
+  with a researched free-first data-source plan, a budget ladder capped at $99/month, and a
+  visual mockup. Planning only — nothing in this entry shipped as code.
+- **v1.7** (2026-10-23) — ships Tier 5's second stretch goal: Comparables Analysis now fetches
+  each peer ticker's SEC/Finviz data on its own worker thread instead of one at a time, bounded
+  by `MAX_COMPARABLES_WORKERS` and paced against SEC's ~10 req/sec fair-access guidance by a
+  shared rate limiter — no change to the table's contents, formatting, or per-ticker error
+  isolation, just the speed.
+- **v1.8** (2026-10-23) — adds Tier 6, a Valuation Engine (Cost of Debt / Cost of Equity /
+  WACC) plan, bumped ahead of the remaining Tier 5 stretch items per the owner's priority call.
+  Planning only — nothing in this entry shipped as code.
+- **v1.9** (2026-10-24) — adds two Tier 6 checklist items: a standalone Short-term
+  debt/borrowings line item and Finance lease liabilities, both folded directly into the Total
+  debt formula so it reflects the fullest interest-bearing debt figure available, not just
+  Long-term debt plus its current portion. Planning only — nothing in this entry shipped as
+  code.
+- **v1.10** (2026-10-24) — adds and ships Tier 7, a TTM (trailing-twelve-months) column on
+  Income Statement and Cash Flow Statement tables, with derived ratios (margins) correctly
+  recomputed from TTM-summed inputs rather than averaged. See `TIER7_GUIDE.md`.
+- **v1.11** (2026-10-31) — adds and ships Tier 8, a Growth % (QoQ/YoY) toggle on the Trend
+  chart (Single Company tab), switching between the plain $ amount/ratio line and a
+  percent-change line, per the owner's own Bloomberg-style chart example. See `TIER8_GUIDE.md`.
+- **v1.12** (2026-11-01) — fixes a real Tier 7 TTM derivation bug the owner caught by hand from
+  MSFT's own numbers on screen: the undisclosed-Q4 subtraction (full-year total minus
+  nine-month cumulative) was picking its running baseline from whatever value already sat at
+  that date on screen, which is wrong whenever a company (MSFT included) ALSO tags a genuine
+  discrete quarter alongside its cumulative totals for Q2/Q3 — it was grabbing that single
+  quarter's value in place of the real nine-month total, overstating the derived Q4 by roughly
+  2.8x ($249B shown instead of the real ~$90B). Fixed in `sec_edgar.py` so each cumulative
+  chain tracks its own running total independently; two new regression tests pin it down with
+  MSFT's real FY2026 revenue facts. See `TIER7_GUIDE.md`'s corrected Part 3.
+- **v1.13** (2026-11-01) — fixes a second Tier 7 TTM bug, caught by the owner's own follow-up
+  question: does the same FY-minus-9-month derivation apply to Shares Outstanding? No — a
+  weighted average doesn't accumulate across sub-periods the way a dollar flow does, so
+  subtracting cumulative totals recovers noise, not a real quarter (MSFT's real
+  weighted-average-basic-shares facts derived to -1,000,000 "shares" before this fix). Added an
+  `additive` flag to `LineItem` (default `True`, unaffected for every dollar-flow item) and set
+  it `False` on Weighted avg. shares, basic/diluted — those two rows now correctly leave an
+  undisclosed quarter blank instead of deriving garbage, and get no TTM value at all (summing a
+  share count across quarters isn't a real concept). See `TIER7_GUIDE.md`'s corrected Part 3.
+- **v1.14** (2026-11-01) — fixes three SEC tag-coverage gaps the owner flagged directly:
+  Depreciation and amortization was blank for MSFT and GOOG (both use the plain `Depreciation`
+  tag — `DepreciationDepletionAndAmortization` is entirely unused by either company — confirmed
+  live against data.sec.gov: MSFT FY2026 $34.3B, GOOG FY2025 $21.1B); Maturities/sales of
+  investments was blank for MSFT (real tag is
+  `ProceedsFromMaturitiesPrepaymentsAndCallsOfAvailableForSaleSecurities`, $90.0B
+  9-month-cumulative — GOOG's primary tag for this field is still an open gap); and Interest
+  expense was blank almost everywhere for a real, dated reason — the 2024 US-GAAP XBRL taxonomy
+  update split the old `InterestExpense` concept into `InterestExpenseOperating` and
+  `InterestExpenseNonoperating`, and both MSFT and GOOG switched (MSFT FY2026 $3.05B, GOOG
+  FY2026 Q2 $1.28B now land under the Nonoperating tag). Also audited every other
+  `duration`-kind field in the codebase against the same additive-quantity question v1.13
+  raised — Weighted avg. shares, basic/diluted remain the only `additive=False` fields anywhere.
+  Also researched whether Finviz or TradingView could fill SEC gaps — neither is a good fit
+  (TradingView has no free API at all; Finviz would mean scraping beyond this app's existing
+  narrow Beta-only exception), so `coverage_check.py` stays the right first move for a real gap.
+  See `TAG_COVERAGE_GUIDE.md`'s Part 1b and Part 4b.
+- **v1.15** (2026-12-20) — fixes the Current portion of LTD field for ORCL: Oracle's real
+  balance-sheet caption is "Notes payable and other borrowings, current" ($7,199M FY2026,
+  $7,271M FY2025), tagged `NotesPayableCurrent` rather than the `LongTermDebtCurrent` this field
+  already tried. Added it as a second candidate tag, listed after `LongTermDebtCurrent` so a
+  company that already reports that tag is unaffected — the same background-fallback mechanism
+  every other tag fix in this file uses, so the fix lands quietly in the existing field with no
+  new output row. ORCL's non-current Long-term debt field remains a separate, still-open gap
+  (likely a company-specific custom XBRL extension tag — none of the standard candidates return
+  data for it), so ORCL's Total debt is still understated by roughly $122B (FY2026) until that's
+  found. See `TAG_COVERAGE_GUIDE.md`'s Part 1c and Part 4c.
+
+---
+
+## 2. Current State: What's Built
+
+As of 2026-12-26, in this repo:
+
+- **`sec_edgar.py`** (77,598 bytes) — the data layer. `STATEMENTS` tag map covering all three
+  statements per Section 1.3 above, `build_statement()` with the first-tag-wins fallback
+  mechanism, `period_type` support (Annual/Quarterly), retry-with-backoff error handling,
+  `field_units()` for $ millions/billions scaling, `_trend_series()`, TTM support
+  (`_ttm_sum()`), the `additive` flag on `LineItem`, and all the Comparables Analysis machinery
+  (`get_market_data()`, `_company_period_is_annual_only()`, `build_comparables_table()`,
+  `comparables_field_formats()`, concurrent fetching bounded by `MAX_COMPARABLES_WORKERS`).
+- **`app.py`** (27,096 bytes) — the Streamlit GUI: `st.tabs(["Single Company", "Comparables
+  Analysis"])`, grouped sidebar checkboxes + preset selectbox, Period type radio, Dollar units
+  radio, Trend chart with the Value/Growth % toggle, CSV export on both tabs.
+- **`config.py`** (1,409 bytes) — reads SEC contact info from `.env`.
+- **`coverage_check.py`** (11,227 bytes) — a proactive diagnostic tool (built as part of the
+  Tag Coverage work, not a numbered Tier) for checking whether a given ticker's real SEC filing
+  data actually populates every field the app expects, surfacing gaps before the owner finds them
+  by hand.
+- **`tests/`** — 117 tests passing, across `test_sec_edgar.py`, `test_app.py`,
+  `test_app_comparables.py`, `test_comparables.py`, `test_concurrent_comparables.py`,
+  `test_coverage_check.py`, `test_dollar_units.py`, `test_error_handling.py`,
+  `test_growth_chart.py`, `test_period_type.py`, `test_trend_chart.py`, `test_ttm_column.py`.
+- **`TAG_COVERAGE_GUIDE.md`** (25,306 bytes) — a non-Tier guide documenting every tag-coverage
+  gap found and fixed so far (Parts 1/1b/1c), plus the `coverage_check.py` tool itself (Part 2)
+  and a shipping-process walkthrough for each round of fixes (Parts 4/4b/4c).
+- **`requirements.txt`** — `streamlit>=1.38`, `pandas>=2.2`, `requests>=2.32`,
+  `python-dotenv>=1.0`, `pytest>=8.0`, `finvizfinance>=1.5`.
+- **`.env.example`** / **`.env`** — SEC fair-access contact info (name + email, not a secret,
+  not an API key). `.env` is gitignored.
+- **`.gitignore`** — excludes virtualenvs, `__pycache__`, `.cache/` (the SEC response cache),
+  `.env`, editor/OS clutter, `.pytest_cache/`.
+- **`Launch Financial Terminal.bat`** — a double-click launcher (v1.5), not covered by tests.
+- **`README.md`** (3,324 bytes) — project overview, file map, how the data layer works, how to
+  extend it. Points beginners to `SETUP_GUIDE.md` first.
+- Teaching guides: `SETUP_GUIDE.md`, `TIER1_GUIDE.md` through `TIER5_GUIDE.md`, `TIER7_GUIDE.md`,
+  `TIER8_GUIDE.md` (no `TIER6_GUIDE.md` — Tier 6 is planning-only). See Section 6 for a full
+  catalog.
+- Git: a public GitHub repo, with a working branch→PR→merge habit established since Tier 1.
+  Nothing auto-syncs — the owner runs `git add`/`commit`/`push` himself.
+
+All of the above is confirmed current as of this session (file sizes/mtimes cross-checked
+against the live repo on 2026-12-26).
+
+---
+
+## 3. What's Left: Remaining Roadmap
+
+In priority order, based on the charter's own sequencing and what's still open:
+
+1. **Tier 6 — Valuation Engine (Cost of Debt / Cost of Equity / WACC).** Planning-only
+   currently — no `TIER6_GUIDE.md`, no code. This is next in the charter's own priority
+   ordering (it was explicitly bumped ahead of remaining Tier 5 items). Includes the Total-debt
+   expansion (Short-term debt/borrowings + Finance lease liabilities) described in Section 1.3
+   and 1.7 above — this would also close the ORCL Total-debt understatement described in
+   Section 4.
+2. **ORCL's non-current Long-term debt tag** (see Section 4) — a good first target for
+   `coverage_check.py`, since it's a concrete, bounded, already-diagnosed gap rather than an
+   open-ended feature.
+3. **The shared Quarterly/TTM period-mode toggle** for Comparables Analysis (noted as an open
+   gap in Section 1.5/Tier 3) — Comparables Analysis is currently TTM-only.
+4. **Remaining Tier 5 stretch items**: a multipage Streamlit restructure, and swapping the JSON
+   file cache for SQLite. Neither has been started.
+5. **Long-Term Vision (Section 1.11)** — the four pillars (charts, options, economic
+   indicators, analyst consensus/sentiment) plus an eventual agentic/MCP-server layer. Entirely
+   unstarted, and was explicitly deferred until the data foundation (Tiers 1–4) was solid — that
+   condition is now satisfied, so this becomes reasonable to pick up once Tier 6 and the
+   smaller gaps above are handled, but there's no committed build order yet. Read the live
+   Claude Docs charter's own Section 11 phased roadmap before committing to a sequence (see the
+   note at the end of Section 1.11 above).
+6. **GOOG's Maturities/sales of investments tag** — flagged as still-open in the v1.14 version
+   history entry; not yet investigated.
+
+None of these are currently blocked on a decision from the owner — they're ready to pick up in
+priority order whenever work resumes.
+
+---
+
+## 4. Known Open Gaps / Technical Debt
+
+Keep this section honest and current — it's the "don't assume, check here first" list.
+
+- **ORCL's Long-term debt (non-current) tag.** v1.15 (this session) fixed the current portion
+  (`NotesPayableCurrent`), but the non-current line is still blank for Oracle. Standard tags
+  tried and confirmed to have no data for ORCL: `LongTermDebtNoncurrent`,
+  `NotesPayableNoncurrent`, `LongTermDebt` (only a stale $0 FY2022 entry),
+  `LongTermDebtAndCapitalLeaseObligations`,
+  `LongTermDebtAndCapitalLeaseObligationsCurrent`. This points to a company-specific custom
+  XBRL extension tag (likely `orcl:`-prefixed) that hasn't been identified — a good first
+  target for `coverage_check.py ORCL`, run from an environment with unrestricted SEC access
+  (this session's sandbox has egress restrictions that blocked identifying it directly — see
+  the note on sandbox limitations below). Until found, **ORCL's Total debt figure is understated
+  by roughly $122B (FY2026)** — the non-current amount this gap leaves out. A usable
+  approximate stand-in, if needed before the real tag is found: `DebtInstrumentCarryingAmount`
+  = $130,105M FY2026 (gross footnote face value; cross-checks closely against
+  $122,342M + $7,199M = $129,541M, the ~$560M gap being unamortized discount/issuance costs).
+- **GOOG's Maturities/sales of investments tag** — still unidentified as of v1.14 (MSFT's real
+  tag, `ProceedsFromMaturitiesPrepaymentsAndCallsOfAvailableForSaleSecurities`, was found and
+  added; GOOG's equivalent was not).
+- **Total debt formula is under-inclusive** until Tier 6's planned expansion (Short-term
+  debt/borrowings + Finance lease liabilities) ships — see Section 1.3's note and Section 3,
+  item 1.
+- **No free source for genuine single-name daily CDS exists.** (Answered as a direct factual
+  question this session, not a code gap, but worth keeping here since it'll likely come up
+  again if credit-risk features get built.) Proprietary vendors (S&P Global/former IHS Markit,
+  LSEG/Refinitiv, ICE) dominate; DTCC publishes free but quarterly, notional-only aggregate
+  reports; Markit data is reachable only via WRDS with university affiliation; FRED has free
+  daily index/rating-bucket OAS spreads (not per-company). The realistic free per-company proxy:
+  build a bond-implied credit spread from free FINRA TRACE bond trade data minus the free FRED
+  Treasury par yield curve. Not built — flagged here in case it becomes a Long-Term Vision
+  feature.
+- **Sandbox/tooling note, not a code gap:** whichever environment continues this work, if it's
+  a sandboxed cloud session rather than a developer machine with normal internet access, direct
+  `curl`/`requests` calls to `data.sec.gov` may be blocked by an egress proxy — this was true of
+  the Cowork-style session that did the v1.15 work. `coverage_check.py`, run directly on
+  the owner's own machine (which has normal internet access), does not have this limitation and is
+  the right tool for chasing any further tag-coverage gaps.
+
+---
+
+## 5. Working Conventions & Preferences (recap, Claude-Code-specific notes added)
+
+See Section 1.10 for the original, full list. Notes on how each should probably translate if
+this project moves to Claude Code:
+
+- **Scope changes recorded before code changes, roadmap as source of truth** — unchanged in
+  spirit. Update this file's Section 3 (what's left) instead of (or in addition to) the Claude
+  Docs charter, going forward.
+- **Every new function gets an offline test before "done"** — unchanged, and should hold
+  regardless of which tool is writing the code. 117 passing tests is the current baseline; keep
+  it climbing, don't let it regress.
+- **"the owner drives the terminal and VS Code himself... code gets written and explained, not
+  just handed over"** — this is the one preference in direct tension with "ramp up the speed of
+  building." If the owner adopts Claude Code specifically for speed, this preference likely needs
+  explicit renegotiation: does he still want each change narrated/explained (just faster,
+  without the device-bridge round-trip), or does he want Claude Code to move autonomously
+  through a tier and report back? **Don't assume — ask, or infer from how the first Claude Code
+  session actually goes and confirm.**
+- **"Claude proposes designs and flags open questions; the owner decides and approves scope before
+  building begins on a tier"** — this should hold regardless of tooling. Tier 6 (Valuation
+  Engine) is the next tier and hasn't had its design explicitly re-confirmed recently; good
+  first move in a new Claude Code session is probably proposing Tier 6's concrete design before
+  writing code for it.
+- **Nothing syncs to GitHub automatically; double-check `.env` isn't tracked before any push**
+  — unchanged, and arguably more important with Claude Code's direct repo/bash access: it would
+  be easy for an agent with direct `git push` ability to push without the same pause a human
+  typing the command gets. Keep confirming before every push, don't automate it away.
+- **Attribution note for this repo specifically:** this session's git commits/PRs (if any are
+  made from this Cowork-style session going forward) carry a specific Claude-session
+  attribution footer per this session's own configuration. A Claude Code session will have its
+  own attribution convention — check its current instructions rather than copying this
+  session's footer verbatim.
+
+---
+
+## 6. Teaching Guides Catalog (historical — superseded by this file going forward)
+
+These were written during the "learning-first" phase of the project, each walking the owner through
+one tier's changes line-by-line, plus the Python/Git concepts it introduced (Section 1.8).
+**Going forward, if the project moves to a fast-buildout Claude Code workflow, new guides in
+this style are probably not worth writing per-tier** — this `CLAUDE.md` file's Section 1.7 and
+the version history already capture *what* shipped and *why*; the teaching guides additionally
+captured *how*, narrated for a Python beginner. Whether to keep producing that narration is a
+process question for the owner to decide (see Section 9) — these are preserved as-is either way,
+since they're useful reference even if the pace of new ones changes or stops.
+
+| File | Size | Covers |
+|---|---|---|
+| `README.md` | 3,324 B | Project overview, file map, how the data layer works, extension points |
+| `SETUP_GUIDE.md` | 8,460 B | VS Code setup, running the app for the first time, Git/GitHub from zero (commits straight to `main`) |
+| `TIER1_GUIDE.md` | 9,206 B | Full field taxonomy + derived metrics; first guide to introduce the branch→PR→merge GitHub workflow (vs. `SETUP_GUIDE.md`'s direct-to-`main` commits) |
+| `TIER2_GUIDE.md` | 8,840 B | Field toggle & preset system; a specific Streamlit state-management gotcha worth understanding, not just working around |
+| `TIER3_GUIDE.md` | 12,450 B | Comparables Analysis — the comp table matching the owner's real screenshot |
+| `TIER4_GUIDE.md` | 11,102 B | Annual/Quarterly toggle, clearer error messages; notes the fiscal-alignment checklist item was already satisfied by Tier 3 |
+| `TIER5_GUIDE.md` | 20,751 B | Trend chart, the `.bat` launcher, and concurrent peer fetching (both Tier 5 stretch goals, one guide) |
+| *(none)* | — | **Tier 6 has no guide** — it's planning-only, nothing shipped |
+| `TIER7_GUIDE.md` | 13,594 B | TTM column — including corrected sections documenting the two post-ship bugs (v1.12, v1.13) |
+| `TIER8_GUIDE.md` | 9,168 B | Growth % chart toggle, built per the owner's "Azure is growing faster each quarter" screenshot request |
+| `TAG_COVERAGE_GUIDE.md` | 25,306 B | Not a numbered Tier — documents every SEC tag-coverage gap found after real-world testing (META/TSLA initially, then MSFT/GOOG/ORCL), the `coverage_check.py` diagnostic tool, and a shipping-process walkthrough for each round |
+
+All guides are written in the same voice: narrated, beginner-aimed, explaining *why* a piece of
+syntax works the way it does, not just what to type. If the owner wants this style preserved for
+future work even under Claude Code, say so explicitly in a new session — it won't happen by
+default from this file alone.
+
+---
+
+## 7. Repo Map
+
+```
+Financial Terminal/
+├── CLAUDE.md                  <- this file (new)
+├── README.md
+├── SETUP_GUIDE.md
+├── TIER1_GUIDE.md … TIER5_GUIDE.md, TIER7_GUIDE.md, TIER8_GUIDE.md
+├── TAG_COVERAGE_GUIDE.md
+├── requirements.txt
+├── .env.example                 <- template; .env itself is gitignored
+├── .gitignore
+├── Launch Financial Terminal.bat
+├── config.py                    <- reads SEC contact info from .env
+├── sec_edgar.py                  <- the data layer (no Streamlit imports)
+├── coverage_check.py             <- tag-coverage diagnostic tool
+├── app.py                         <- the Streamlit GUI
+└── tests/
+    ├── test_sec_edgar.py
+    ├── test_app.py
+    ├── test_app_comparables.py
+    ├── test_comparables.py
+    ├── test_concurrent_comparables.py
+    ├── test_coverage_check.py
+    ├── test_dollar_units.py
+    ├── test_error_handling.py
+    ├── test_growth_chart.py
+    ├── test_period_type.py
+    ├── test_trend_chart.py
+    └── test_ttm_column.py
+```
+
+(Also present, not part of the app itself: `Financial Terminal Project Charter & Framework
+(v1.13).docx` — a Word export of the Claude Docs charter from before v1.14/v1.15 shipped;
+`Screenshot GUI 1.0.png`; standard `.venv/`, `.cache/`, `.git/`, `.pytest_cache/`, `__pycache__/`
+directories; a `.claude/` folder containing only a `skills` symlink, auto-managed by the Claude
+desktop app's device link — not something to edit by hand.)
+
+---
+
+## 8. Privacy: Owner Identity
+
+The repo is public, so it deliberately carries **no personal name or email** for the owner.
+The owner is referred to as "the owner" everywhere (code comments, guides, this file).
+
+- `.env` (gitignored, local only) holds the real SEC EDGAR contact name + email that SEC's
+  fair-access policy requires. It is not a secret or an API key, but it is personal.
+- `.env.example` (committed) carries placeholders only (`Your Name` / `you@example.com`).
+  Never put a real name or email back into it, or into any other tracked file.
+- Before any push, check `git status` that `.env` isn't tracked, and grep the diff for
+  personal names/emails.
+- Older git commits still carry the owner's name/email in their author metadata. Rewriting
+  public history to remove that is a separate, explicit decision for the owner -- don't do it
+  unilaterally. Future commits from the owner's machine should use GitHub's private
+  `noreply` address (GitHub Settings -> Emails -> "Keep my email addresses private").
+
+---
+
+## 9. Recommendation: Claude Code vs. continuing in this environment
+
+The owner asked directly: *"What do you think about switching to Claude Code? handing the project
+over."* Direct answer: **yes, recommend switching**, for two concrete reasons specific to how
+this project has actually been built so far, not a generic endorsement:
+
+1. **The device-bridge overhead this session's workflow has required is real and sizable.**
+   Every code change this session (and, per the version history, likely every prior session too)
+   has gone through a stage → edit-in-cloud-workspace → `SendUserFile` → commit-back-to-device →
+   verify cycle, because this Cowork-style session has no direct shell access on the owner's
+   machine. Claude Code runs *in* the repo on the owner's machine directly — file edits and test runs
+   happen in place, with no round-trip. For a project at this stage (117 tests, 8+ shipped
+   tiers, active bug-fixing against real SEC data) that overhead compounds every session.
+2. **Claude Code's own `CLAUDE.md` convention is a better-fitting home for exactly the "turnkey
+   blueprint" the owner asked for than a Claude Doc is.** A Claude Doc is excellent for collaborative
+   editing with suggestions/comments, but it's a side artifact Claude has to explicitly fetch
+   section-by-section; `CLAUDE.md` loads automatically as context the moment Claude Code opens
+   this repo. That's why this file exists and is named what it's named.
+
+**What this means for the "learning-first" principle (Section 1.2, principle 3) and the
+explicit working convention that "the owner drives the terminal... code gets written and explained,
+not just handed over" (Section 1.10):** these were written for the old workflow and are in real
+tension with "ramp up the speed of building out the app." They don't have to be abandoned —
+Claude Code can still explain what it's doing and still default to proposing a tier's design
+before building it (Section 1.10's working agreement can hold regardless of tool) — but the
+"the owner types every command himself" habit specifically is probably not compatible with "faster."
+**This is worth the owner explicitly deciding, not assuming.** A reasonable middle path: Claude Code
+moves autonomously through implementation within an approved tier's scope, but still proposes
+the tier's design first and still writes clear commit messages/explanations — faster on
+mechanics, same on process discipline.
+
+**What should happen to the live Claude Docs charter** (`520a4d43-dd8d-4fb6-a0fb-3c3b090418e4`):
+recommend treating it as the frozen historical record as of v1.15, and making `CLAUDE.md` the
+one actively-updated document going forward. Two reasonable options, the owner's call:
+- **Freeze it** — leave it exactly as-is, a clean v1.0→v1.15 decision log, and never edit it
+  again. `CLAUDE.md`'s Section 1.12 already carries the full version history forward.
+- **Keep it as a secondary mirror** — occasionally re-sync it from `CLAUDE.md` if the owner wants a
+  nicely-formatted, commentable, shareable version outside of GitHub (e.g. to show someone the
+  project's history without giving them repo access). This is extra upkeep with no clear
+  payoff unless that sharing need actually comes up.
+
+Given the owner's own stated priority (speed), **freezing it is the simpler, lower-maintenance
+choice** and is the default recommendation — but it's genuinely a judgment call with no wrong
+answer, so worth a one-line confirmation from the owner rather than deciding it silently.

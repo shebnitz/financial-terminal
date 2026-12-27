@@ -124,9 +124,13 @@ def test_build_statement_annual_mode_returns_fiscal_year_columns(monkeypatch):
 
     # Quarterly mode (the default) on the same fake data should be
     # unaffected -- still just the one quarter, ignoring the 10-K
-    # fiscal-year entries entirely.
+    # fiscal-year entries entirely. It does pick up a "TTM" column
+    # (Tier 7) now, since Income Statement + quarterly mode always
+    # tries for one -- here it's an honest partial TTM of just the one
+    # quarter available, not a full four-quarter sum.
     quarterly_df = sec_edgar.build_statement("0000000000", "Income Statement", n_periods=2)
-    assert list(quarterly_df.columns) == ["2026-03-31"]
+    assert list(quarterly_df.columns) == ["TTM", "2026-03-31"]
+    assert quarterly_df.loc["Total revenue", "TTM"] == 100
 
 
 def test_build_statement_annual_mode_also_restricts_instant_balance_sheet_fields(monkeypatch):

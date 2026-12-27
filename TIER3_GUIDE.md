@@ -15,9 +15,9 @@ reflecting what actually shipped.
 
 **Since-shipped tweaks (v1.2):** the "TEV" column is now labeled "EV"
 (same figure -- Enterprise Value, Market Cap + Total debt - Cash --
-just the shorter name Kevin uses on his own sheets), and a Beta column
+just the shorter name the owner uses on their own sheets), and a Beta column
 was added between Earnings and EV/Sales, with an Average row (a plain
-arithmetic mean) but deliberately no Median -- Kevin only asked for the
+arithmetic mean) but deliberately no Median -- the owner only asked for the
 average. A Finviz-parsing bug fix landed in between too: see
 `sec_edgar.py`'s `_safe_finviz_number_convert` for why a blank field on
 Finviz's page used to crash the whole table instead of just leaving

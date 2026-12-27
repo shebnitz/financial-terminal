@@ -101,6 +101,159 @@ implied by META's real filed H1-2026 numbers.
 
 ---
 
+## Part 1b -- Round 2 (2026-11-01): MSFT and GOOG gaps, plus the additive audit
+
+You flagged three more gaps directly -- Depreciation on the Cash Flow
+Statement for MSFT and GOOG (META was fine), Maturities/sales of
+investments, and Interest expense "missing for everything" -- and asked
+whether every other `duration`-kind field should be checked the same
+way the Weighted avg. shares bug just got checked. This round fetched
+every number below LIVE from `data.sec.gov` (this sandbox's direct
+network access to SEC is blocked, same limitation Part 3 already
+describes, but the WebFetch tool could still reach it) and verified
+each fix against the real figures before writing it down.
+
+### Depreciation and amortization (MSFT, GOOG)
+
+Neither company uses `DepreciationDepletionAndAmortization` at all --
+confirmed completely empty against both companies' real filing
+history. Both tag their Cash Flow Statement add-back under the plain
+`Depreciation` concept instead: MSFT's FY2026 10-K reports $34.3B
+under it, GOOG's FY2025 10-K reports $21.1B. `Depreciation` is now a
+second candidate, listed AFTER the combined tag so a company that
+already works (Meta) is completely unaffected -- it only fills a gap
+the first tag leaves.
+
+### Maturities/sales of investments (MSFT; GOOG still partly open)
+
+MSFT uses neither of the two tags this field already had -- its real
+tag, confirmed live with a $90.0B nine-month-cumulative figure, is
+`ProceedsFromMaturitiesPrepaymentsAndCallsOfAvailableForSaleSecurities`.
+Added as a third candidate tag.
+
+GOOG is trickier and only partly fixed. None of the MSFT-style tags
+work for GOOG either, but `ProceedsFromSaleAndMaturityOfOtherInvestments`
+does have real GOOG data -- $1.4-1.7B range. That's suspiciously small
+next to GOOG's $100B+ marketable-securities portfolio, so it's almost
+certainly a secondary "other investments" line, not GOOG's real
+headline maturities-and-sales figure. Added anyway as a fourth
+candidate (partial data beats none), but GOOG's actual primary tag for
+this field is still an open gap -- see the list at the bottom.
+
+### Interest expense (missing almost everywhere) -- a dated taxonomy change, not a bug
+
+This one had a real, documented cause: the [2024 US-GAAP XBRL taxonomy
+update](https://www.sec.gov/newsroom/whats-new/2403-2024-xbrl-taxonomies-update)
+split the old single `InterestExpense` concept into two more specific
+ones, `InterestExpenseOperating` and `InterestExpenseNonoperating` (see
+[XBRL US's DQC rule writeup](https://xbrl.us/data-rule/dqc_0181pr/) for
+the exact mechanics). Checked directly: MSFT's old `InterestExpense`
+tag has nothing filed after FY2024 Q3; GOOG's has nothing after Q1
+2024 -- both switched. The ordinary interest-on-debt figure you need
+for cost-of-debt work lands in the Nonoperating variant once a company
+switches: MSFT FY2026 $3.05B, GOOG FY2026 Q2 $1.28B, both confirmed
+live. Added `InterestExpenseNonoperating` as a second candidate and
+`InterestExpenseOperating` as a third (unconfirmed for either company,
+but a same-era companion concept worth trying before leaving the field
+blank). The original `InterestExpense` tag stays first, so a company
+that hasn't switched yet keeps using it unchanged.
+
+### The additive audit you asked for
+
+Every OTHER `duration`-kind field in `STATEMENTS` was checked against
+the same question the Weighted avg. shares bug raised: does this
+quantity genuinely accumulate across sub-periods, or is it an average
+that would break the same way? Every single one -- every dollar flow
+on every statement, both EPS rows -- is a genuine flow. Weighted avg.
+shares, basic/diluted remain the ONLY `additive=False` fields in the
+whole codebase. Nothing else needed a flag.
+
+### Why not pull missing data from Finviz or TradingView instead?
+
+You asked whether a gap SEC doesn't have (or doesn't expose cleanly)
+could get filled from Finviz or TradingView. Looked into both:
+
+**Finviz** -- this app already uses the unofficial `finvizfinance`
+package for one specific, narrow purpose (Beta, which SEC's XBRL data
+genuinely has no concept of at all). Finviz's website does show a
+"Financials" tab with statement data, but pulling THAT programmatically
+means scraping pages Finviz's own terms of service don't license for
+automated/bulk use -- the existing Beta pull is a narrow, already-made
+trade-off for data SEC has no alternative for, not a precedent for
+pulling in more scraped statement data to patch SEC tag gaps that
+(as this round showed) usually turn out to have a real, legitimate
+fix sitting in SEC's own data under a different tag name.
+
+**TradingView** -- doesn't offer a free API for fundamental/financial
+statement data at all, for anyone, at any price tier. What shows up
+searching for "TradingView API" is third-party products (packages
+like `tradingviewapi.com`) that scrape or repackage TradingView's data
+without TradingView's blessing -- not something to build a financial
+app on top of.
+
+Net: for a genuine SEC coverage gap, `coverage_check.py` (next section)
+-- run on YOUR machine, with real network access -- is a much better
+first move than reaching for a scraper. It's already fetching the
+company's own real tag list fresh every time; it would very likely
+have surfaced `InterestExpenseNonoperating` and the plain `Depreciation`
+tag on its own if pointed at MSFT or GOOG. FRED (still Tier 6-planned)
+remains the right source for data SEC genuinely doesn't have at all
+(credit spreads, risk-free rates) -- that's a different category from
+"SEC has it, just under a tag name we hadn't tried yet."
+
+Five new tests cover this round, all using real fetched numbers:
+`test_depreciation_falls_back_to_the_plain_depreciation_tag`,
+`test_depreciation_prefers_the_combined_tag_when_a_company_has_both`,
+`test_maturities_of_investments_falls_back_to_msfts_real_tag`,
+`test_interest_expense_falls_back_to_the_2024_taxonomys_nonoperating_split`,
+and
+`test_interest_expense_still_prefers_the_old_tag_when_a_company_has_it`,
+all in `tests/test_sec_edgar.py`.
+
+---
+
+## Part 1c -- Round 3 (2026-12-20): Current portion of LTD for ORCL
+
+You flagged that the Current portion of LTD field was blank for ORCL, and
+asked for the fix to run quietly in the background and land in the
+*existing* field -- no new output row -- falling back to an alternative
+computation only when the normal tag comes up empty. That's exactly how
+every fallback tag in this file already works (`build_statement()` tries
+each tag in a field's list in order and only consults a later one when an
+earlier one has nothing for that period), so this round is a plain
+tag-list addition, not a new mechanism.
+
+Fetched Oracle's real FY2026 10-K balance sheet straight from SEC EDGAR to
+find the actual caption: Oracle's current-debt line is captioned "Notes
+payable and other borrowings, current" ($7,199M for FY2026, $7,271M for
+FY2025) -- not "Long-term debt, current portion" at all. Confirmed live
+that this line is tagged `NotesPayableCurrent`, a standard tag this field
+didn't try. Added it as a second candidate, listed after
+`LongTermDebtCurrent` so a company that already reports the specific
+current-portion-of-LTD tag is unaffected -- this only fills the gap for a
+company (ORCL included) that never uses `LongTermDebtCurrent` at all.
+
+Two new tests cover it in `tests/test_sec_edgar.py`:
+`test_current_portion_of_ltd_falls_back_to_notes_payable_current` (ORCL's
+real $7,199M number) and
+`test_current_portion_of_ltd_still_prefers_long_term_debt_current_when_a_company_has_it`
+(confirms the fallback never overrides a company that already has the
+specific tag).
+
+**Note: this round only fixes the current-portion half.** Oracle's
+*non-current* Long-term debt field is still blank -- none of the usual
+standard tags (`LongTermDebtNoncurrent`, `LongTermDebt`,
+`LongTermDebtAndCapitalLeaseObligations`) returned anything for it, which
+points to Oracle using a company-specific custom XBRL extension tag for
+that line rather than a standard one. That's exactly the kind of gap
+`coverage_check.py` (next section) is built to catch, since it pulls a
+company's real, full tag list -- custom namespace included -- instead of
+guessing standard names. Until that's resolved, ORCL's Total debt figure
+is understated by the non-current amount (roughly $122B as of FY2026) --
+see "Known, still-open gaps" below.
+
+---
+
 ## Part 2 -- The proactive tool: `coverage_check.py`
 
 Your point 3, verbatim: *"I wonder if we can build a comprehensive list
@@ -287,17 +440,122 @@ nothing to commit, `pytest tests/ -v` still shows `31 passed`, and
 
 ---
 
+## Part 4b -- Shipping Round 2 (Depreciation, Maturities, Interest expense)
+
+Same cycle again, for the three tag-coverage fixes plus the additive
+audit from Part 1b. This round only touches two files -- `sec_edgar.py`
+and `tests/test_sec_edgar.py` -- plus this guide.
+
+### 1. Create a branch
+
+```powershell
+git checkout -b fix/interest-expense-depreciation-maturities-tags
+```
+
+### 2. Stage and commit
+
+```powershell
+git add sec_edgar.py tests/test_sec_edgar.py TAG_COVERAGE_GUIDE.md
+git commit -m "Add MSFT/GOOG Depreciation and Maturities tags; add 2024-taxonomy Interest expense split; audit all duration fields for the additive bug"
+```
+
+### 3. Push, open the PR, merge, sync `main`
+
+```powershell
+git push -u origin fix/interest-expense-depreciation-maturities-tags
+```
+
+Same steps as before: **Compare & pull request** -> skim the diff ->
+**Create pull request** -> **Merge pull request** -> **Confirm merge**,
+then back in VS Code:
+
+```powershell
+git checkout main
+git pull
+git branch -d fix/interest-expense-depreciation-maturities-tags
+```
+
+**You'll know it worked when** `git status` says you're on `main` with
+nothing to commit, and `pytest tests/ -v` shows `115 passed` (up from 31
+-- the Tier 7 TTM/Q4-derivation work added 79 tests in between these two
+rounds, plus the 5 new ones this round added directly).
+
+---
+
+## Part 4c -- Shipping Round 3 (Current portion of LTD for ORCL)
+
+Same cycle again, for the single-tag fix in Part 1c. This round touches
+only `sec_edgar.py`, `tests/test_sec_edgar.py`, and this guide.
+
+### 1. Create a branch
+
+```powershell
+git checkout -b fix/orcl-current-portion-of-ltd
+```
+
+### 2. Stage and commit
+
+```powershell
+git add sec_edgar.py tests/test_sec_edgar.py TAG_COVERAGE_GUIDE.md
+git commit -m "Add NotesPayableCurrent fallback for Current portion of LTD (fixes ORCL)"
+```
+
+### 3. Push, open the PR, merge, sync `main`
+
+```powershell
+git push -u origin fix/orcl-current-portion-of-ltd
+```
+
+Same steps as before: **Compare & pull request** -> skim the diff ->
+**Create pull request** -> **Merge pull request** -> **Confirm merge**,
+then back in VS Code:
+
+```powershell
+git checkout main
+git pull
+git branch -d fix/orcl-current-portion-of-ltd
+```
+
+**You'll know it worked when** `git status` says you're on `main` with
+nothing to commit, and `pytest tests/ -v` shows `117 passed` (up from 115
+-- the 2 new tests this round added).
+
+---
+
 ## Known, still-open gaps (being upfront about what's NOT fixed)
 
 - **META's exact tag for Property and equipment, net at 2026-06-30**
   specifically -- every plausible name I tried came back empty from
   inside this sandbox. Once you run `coverage_check.py META` on your own
   machine, there's a decent chance it surfaces the right one.
-- **Accounts Payable's 2021-2025 gap for META** -- not investigated yet
-  this round; a good second thing to point the new tool at.
-- **Maturities/sales of investments** -- the fallback tag added only has
-  annual granularity for META, so the quarterly view is still gapped
-  there.
+- **Accounts Payable's 2021-2025 gap for META** -- not investigated yet;
+  a good second thing to point the new tool at.
+- **Maturities/sales of investments, META's quarterly granularity** --
+  the fallback tag added only has annual granularity for META, so the
+  quarterly view is still gapped there.
+- **Maturities/sales of investments, GOOG's primary tag** -- Round 2
+  found a GOOG tag that returns real data
+  (`ProceedsFromSaleAndMaturityOfOtherInvestments`, $1.4-1.7B range) but
+  it's suspiciously small next to GOOG's $100B+ marketable-securities
+  portfolio and is almost certainly a secondary "other investments" line,
+  not GOOG's real headline figure. Added as a fallback candidate anyway
+  (partial data beats none), but GOOG's actual primary tag for this field
+  is still unidentified -- a good third thing for `coverage_check.py` to
+  try pointed at GOOG.
+- **`InterestExpenseOperating`** -- added as a third candidate tag for
+  Interest expense (the 2024 taxonomy's other half of the old
+  `InterestExpense` split) but unconfirmed with real data for either
+  MSFT or GOOG this round -- both companies' actual interest-on-debt
+  figure landed in `InterestExpenseNonoperating` instead, so this one is
+  there as a same-era fallback, not a verified fix.
+- **ORCL's Long-term debt (non-current) tag** -- Round 3 fixed the current
+  portion (`NotesPayableCurrent`), but the non-current line is still
+  blank. None of the standard tags tried (`LongTermDebtNoncurrent`,
+  `LongTermDebt`, `LongTermDebtAndCapitalLeaseObligations`) have data for
+  Oracle, which points to a company-specific custom XBRL extension tag --
+  a good first thing to point `coverage_check.py ORCL` at. Until it's
+  found, ORCL's Total debt figure is understated by roughly $122B
+  (FY2026) -- the non-current amount this gap leaves out.
 
 None of these are hidden or papered over -- they'll show up as blank
 cells in the app exactly like before, and now you have a tool that'll
