@@ -9,7 +9,7 @@ and keep *this* file updated with every future change, the same discipline the o
 followed.
 
 Last synced from the Claude Docs charter (`520a4d43-dd8d-4fb6-a0fb-3c3b090418e4`) at **v1.15
-(2026-12-20)**; maintained directly in this file since then (current: **v1.16, 2026-12-27**). If you change scope, ship a tier, fix a bug, or make a decision worth
+(2026-12-20)**; maintained directly in this file since then (current: **v1.17, 2026-12-27**). If you change scope, ship a tier, fix a bug, or make a decision worth
 remembering, update this file in the same commit/session — don't let it drift the way a
 second source of truth always eventually does.
 
@@ -64,7 +64,7 @@ being deleted; see Section 9 for the recommendation on what happens to it.
 **Status as of this charter:** the first working slice is built and running — `sec_edgar.py`
 looks up any ticker's CIK, fetches its XBRL company facts, and builds a table for one of the
 three statements; `app.py` is the Streamlit GUI on top of it (ticker box, statement picker,
-CSV export); an offline test suite (3 tests, at charter-creation time — now 130) verifies the
+CSV export); an offline test suite (3 tests, at charter-creation time — now 139) verifies the
 trickier parsing logic without touching the network. The owner has it running end-to-end and is
 partway through setting up Git/GitHub.
 
@@ -409,7 +409,7 @@ checklist checkmarks plus the version-history entries in 1.12.
   1.11, Long-Term Vision, for the fuller version of this.)*
 
 **Tier 6 — Valuation Engine (Cost of Debt / Cost of Equity / WACC)** *(in progress — 6a
-shipped v1.16; 6b–6d approved 2026-12-27, not started)*
+shipped v1.16, 6b v1.17; 6c–6d approved 2026-12-27, not started)*
 Bumped ahead of the remaining Tier 5 stretch items per the owner's priority call (v1.8,
 2026-10-23); v1.9 added the Total-debt expansion. Builds toward the comps-style valuation
 workbook the owner keeps by hand, from free data only. Approved plan (2026-12-27), one PR each:
@@ -417,9 +417,14 @@ workbook the owner keeps by hand, from free data only. Approved plan (2026-12-27
   folded into a tag-aware Total debt; ORCL's non-current debt tag found
   (`LongTermNotesAndLoans` / `LongTermNotesPayable`); KO/T long-term debt (combined tag);
   GOOGL/AMZN Purchases of investments; GOOG Maturities/sales confirmed already working.
-- [ ] **6b — FRED connector:** new `fred_data.py` reusing `_get_json`'s cache pattern —
-  10-year Treasury (`DGS10`) and ICE BofA option-adjusted spread series by rating. Needs the
-  owner's free FRED API key (entered via a secure credential form, never in chat or the repo).
+- [x] **6b — FRED connector (v1.17):** `fred_data.py` — 10-year Treasury (`DGS10`) and ICE
+  BofA option-adjusted spreads for AAA, AA, A, BBB, BB, B and CCC & lower (plus blended IG/HY),
+  with the same 12-hour disk cache and retry/backoff pattern as `_get_json`. **No API key:**
+  uses FRED's public CSV download (`fred.stlouisfed.org/graph/fredgraph.csv?id=…`) — the
+  official API needs a key in the URL, which the cloud credential store can't inject, and the
+  CSV serves the same data with no signup. Helpers return decimals plus as-of dates
+  (`risk_free_rate()`, `credit_spreads()`, `latest_value()`). Data layer only — the UI comes in
+  6d's Valuation tab.
 - [ ] **6c — Cost of Debt:** synthetic rating from interest coverage → spread (Credit Spread
   Sensitivity matrix: risk-free + Country Risk Premium + rating-tier OAS); Market Value of Debt
   via a level-pay bond approximation (book debt, interest expense, assumed maturity N, at the
@@ -680,12 +685,21 @@ decision gets made:
   $35.5B → $106.5B (2026-09-30) from its $71.0B of finance leases — and Comparables EV rises with
   it. 13 new offline tests (`tests/test_total_debt.py`); 130 passing. Same PR also records the
   Working Agreement v2 and the Tier 6 plan, and restores Section 1.11's phased roadmap.
+- **v1.17** (2026-12-27) — ships **Tier 6b**, the FRED connector (`fred_data.py`): the 10-year
+  Treasury yield and ICE BofA corporate OAS by rating bucket, as decimals with as-of dates, via
+  FRED's keyless public CSV download (deviation from the plan's "needs a FRED API key" — no key
+  turned out to be needed; see Tier 6 in 1.7). Two live-data findings worth remembering:
+  FRED's download firewall silently drops unfamiliar User-Agent strings (a custom
+  `financial-terminal/1.0` agent was refused; the standard python-requests agent works), and
+  ICE BofA series on FRED only carry ~3 years of history (FRED's licence with ICE). Live check
+  2026-12-23: 10Y 5.02%; OAS AAA 47 / AA 68 / A 80 / BBB 121 / BB 208 / B 396 / CCC & lower
+  1,332 bps. 9 new offline tests (`tests/test_fred_data.py`); 139 passing.
 
 ---
 
 ## 2. Current State: What's Built
 
-As of 2026-12-27 (v1.16), in this repo:
+As of 2026-12-27 (v1.17), in this repo:
 
 - **`sec_edgar.py`** (77,598 bytes) — the data layer. `STATEMENTS` tag map covering all three
   statements per Section 1.3 above, `build_statement()` with the first-tag-wins fallback
@@ -697,12 +711,15 @@ As of 2026-12-27 (v1.16), in this repo:
 - **`app.py`** (27,096 bytes) — the Streamlit GUI: `st.tabs(["Single Company", "Comparables
   Analysis"])`, grouped sidebar checkboxes + preset selectbox, Period type radio, Dollar units
   radio, Trend chart with the Value/Growth % toggle, CSV export on both tabs.
+- **`fred_data.py`** (v1.17) — the FRED data layer for the Valuation Engine: risk-free rate
+  and rating-bucket credit spreads, keyless, cached, no Streamlit imports. `python fred_data.py`
+  prints the current values.
 - **`config.py`** (1,409 bytes) — reads SEC contact info from `.env`.
 - **`coverage_check.py`** (11,227 bytes) — a proactive diagnostic tool (built as part of the
   Tag Coverage work, not a numbered Tier) for checking whether a given ticker's real SEC filing
   data actually populates every field the app expects, surfacing gaps before the owner finds them
   by hand.
-- **`tests/`** — 130 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_app.py`,
+- **`tests/`** — 139 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_app.py`,
   `test_app_comparables.py`, `test_comparables.py`, `test_concurrent_comparables.py`,
   `test_coverage_check.py`, `test_dollar_units.py`, `test_error_handling.py`,
   `test_growth_chart.py`, `test_period_type.py`, `test_trend_chart.py`, `test_ttm_column.py`.
@@ -734,9 +751,9 @@ against the live repo on 2026-12-26).
 
 In priority order (re-confirmed by the owner 2026-12-27):
 
-1. **Tier 6b–6d — Valuation Engine.** 6a shipped (v1.16). Next: 6b FRED connector (needs the
-   owner's free FRED API key), 6c Cost of Debt / Market Value of Debt / lease capitalization,
-   6d Cost of Equity + WACC + Valuation tab. Details and checklist in Section 1.7, Tier 6.
+1. **Tier 6c–6d — Valuation Engine.** 6a (v1.16) and 6b (v1.17) shipped. Next: 6c Cost of
+   Debt / Market Value of Debt / lease capitalization (confirm the owner's workbook assumptions
+   first), then 6d Cost of Equity + WACC + Valuation tab. Details in Section 1.7, Tier 6.
 2. **Frontend-stack decision (Section 1.11, open question 1)** — decide before item 4's
    multipage restructure. Not blocking Tier 6, which is mostly data layer.
 3. **The shared Quarterly/TTM period-mode toggle** for Comparables Analysis (Section 1.5/Tier 3
@@ -777,8 +794,8 @@ Keep this section honest and current — it's the "don't assume, check here firs
   feature.
 - **Sandbox/tooling note, not a code gap:** Claude Code cloud sessions for this repo run in a
   personal environment named `financial-terminal` whose network allowlist includes
-  `data.sec.gov`, `www.sec.gov`, `api.stlouisfed.org` and `finviz.com`, so live SEC checks work
-  there. Any other host (e.g. Damodaran's `pages.stern.nyu.edu` for 6d) must be added to that
+  `data.sec.gov`, `www.sec.gov`, `fred.stlouisfed.org`, `api.stlouisfed.org` (unused so far)
+  and `finviz.com`, so live SEC and FRED checks work there. Any other host (e.g. Damodaran's `pages.stern.nyu.edu` for 6d) must be added to that
   environment first. Cloud sessions must not send the owner's real name/email to SEC — use a
   generic contact string in the User-Agent for ad-hoc checks.
 
@@ -795,8 +812,8 @@ Replaces Section 1.10 items 3 and 5 for Claude Code work; everything else in 1.1
    opens a PR — without stopping for step-by-step approval.
 3. **The owner merges every PR.** Claude never pushes to or merges into `main`. Each merged PR is
    the owner's checkpoint.
-4. **Every new function gets an offline test before "done."** The suite only grows (130 at
-   v1.16).
+4. **Every new function gets an offline test before "done."** The suite only grows (139 at
+   v1.17).
 5. **PR summaries instead of teaching guides.** Each PR states what changed, why, the visible
    effect on numbers, and what live-data checks ran. A narrated `TIERx_GUIDE.md` only when the
    owner asks for one.
@@ -855,6 +872,7 @@ Financial Terminal/
 ├── Launch Financial Terminal.bat
 ├── config.py                    <- reads SEC contact info from .env
 ├── sec_edgar.py                  <- the data layer (no Streamlit imports)
+├── fred_data.py                  <- FRED rates/spreads for the Valuation Engine (v1.17)
 ├── coverage_check.py             <- tag-coverage diagnostic tool
 ├── app.py                         <- the Streamlit GUI
 └── tests/
@@ -870,7 +888,8 @@ Financial Terminal/
     ├── test_period_type.py
     ├── test_trend_chart.py
     ├── test_ttm_column.py
-    └── test_total_debt.py
+    ├── test_total_debt.py
+    └── test_fred_data.py
 ```
 
 (Also present, not part of the app itself: `Financial Terminal Project Charter & Framework
