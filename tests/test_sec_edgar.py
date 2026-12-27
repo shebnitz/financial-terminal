@@ -460,7 +460,7 @@ def test_quarterly_points_never_overwrites_a_genuine_quarter_with_a_derived_one(
 
 
 def test_quarterly_points_additive_false_skips_cumulative_derivation_for_averages():
-    # Kevin's own follow-up question: the FY-minus-9-month derivation
+    # The owner's own follow-up question: the FY-minus-9-month derivation
     # that correctly recovers an undisclosed Q4 for a DOLLAR flow (see
     # the colliding-discrete-quarter test above) is the WRONG operation
     # for a weighted-average share count -- it's an average, not a
@@ -493,7 +493,7 @@ def test_quarterly_points_additive_false_skips_cumulative_derivation_for_average
 
 def test_build_statement_weighted_avg_shares_has_no_derived_q4_and_no_ttm(monkeypatch):
     # The same thing one level up, through build_statement() -- this is
-    # what Kevin would actually see on screen. "Weighted avg. shares,
+    # what the owner would actually see on screen. "Weighted avg. shares,
     # basic" should show its three genuine discrete quarters, a blank
     # (not a nonsense negative number) for the undisclosed 6/30
     # quarter, and no TTM value at all (summing four quarters of a
@@ -555,7 +555,7 @@ def test_quarterly_points_leaves_a_period_blank_with_no_earlier_baseline_to_subt
 
 
 def test_quarterly_points_q4_derivation_survives_a_colliding_discrete_quarter_at_q2_or_q3():
-    # The bug Kevin caught by hand, reproduced with MSFT's own real
+    # The bug the owner caught by hand, reproduced with MSFT's own real
     # FY2026 XBRL revenue facts (fetched live from data.sec.gov):
     # MSFT -- like most large filers -- tags BOTH a year-to-date
     # cumulative total (start = fiscal-year start, 7/1) AND a separate
@@ -617,7 +617,7 @@ def test_build_statement_derives_debt_issuance_quarter_from_meta_shaped_cumulati
 
 
 # ---------------------------------------------------------------------------
-# Tag-coverage fixes for fields Kevin found missing on MSFT and GOOG --
+# Tag-coverage fixes for fields the owner found missing on MSFT and GOOG --
 # "Depreciation and amortization", "Maturities/sales of investments", and
 # "Interest expense" all needed a second (or third) candidate tag. Every
 # value below is real, fetched live from data.sec.gov -- not invented.

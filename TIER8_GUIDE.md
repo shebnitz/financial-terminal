@@ -4,7 +4,7 @@ The Trend chart (Tier 5) now has a **Chart view** toggle right above it:
 **Value** (the original $ or ratio line, unchanged) or **Growth %** (a
 QoQ or YoY percent-change line) -- the feature you asked for after
 sending the "Azure is growing faster each quarter" screenshot, where
-growth rate was plotted right alongside the dollar bars. Kevin's call
+growth rate was plotted right alongside the dollar bars. The owner's call
 on scope was explicit: a toggle on the *existing* chart, not a second
 chart, and not standard-on -- "not standard in every chart."
 

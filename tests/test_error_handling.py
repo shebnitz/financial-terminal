@@ -42,7 +42,7 @@ def _install_common_fakes(monkeypatch, tmp_path):
     # cache dir, so _get_json actually reaches the retry loop instead
     # of short-circuiting on the placeholder-email check or an old
     # cached file from a previous test.
-    monkeypatch.setattr(config, "EDGAR_CONTACT_EMAIL", "kevin@example.com")
+    monkeypatch.setattr(config, "EDGAR_CONTACT_EMAIL", "owner@example.com")
     monkeypatch.setattr(config, "CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(sec_edgar.time, "sleep", lambda seconds: None)  # skip real backoff delays
     # Tier 5's cross-thread rate limiter (_throttle_http_request) also

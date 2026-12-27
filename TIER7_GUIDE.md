@@ -154,7 +154,7 @@ rows, which never had a "TTM" column to drop in the first place.
 
 ### `LineItem.additive` -- not every "duration" field adds up (2026-11-01)
 
-Kevin's follow-up question, right after the fix above: does the same
+The owner's follow-up question, right after the fix above: does the same
 FY-minus-9-month subtraction make sense for something like Shares
 Outstanding? No -- and checking it against MSFT's real
 `WeightedAverageNumberOfSharesOutstandingBasic` facts showed why not.
@@ -188,7 +188,7 @@ is just blank). Every other line item on every statement defaults to
   different window (trailing 8 quarters averaged to an annualized
   figure, say).
 - **FIXED, 2026-11-01 -- a real bug, not just an overstated caveat.**
-  Kevin spotted it by hand, from real numbers on screen: MSFT's
+  The owner spotted it by hand, from real numbers on screen: MSFT's
   derived 6/30 "Q4" revenue was coming out around $249B, when FY total
   minus the real nine-month cumulative is only about $90B -- a ~2.8x
   overstatement, not the three-months-too-much this entry originally
@@ -220,7 +220,7 @@ is just blank). Every other line item on every statement defaults to
   correct and still is: that period is left out of the data entirely
   (an honest partial TTM from whatever real quarters DO exist), never
   guessed at.
-- **FIXED, 2026-11-01 -- a second, different bug Kevin's follow-up
+- **FIXED, 2026-11-01 -- a second, different bug the owner's follow-up
   question caught.** Weighted avg. shares, basic/diluted were going
   through the exact same FY-minus-9-month derivation as revenue, which
   is simply the wrong operation for an average (see Part 2's new

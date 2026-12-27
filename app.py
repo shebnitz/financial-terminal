@@ -65,7 +65,7 @@ def _trend_series(df: pd.DataFrame, label: str, is_dollar_amount: bool, dollar_d
 
 def _growth_series(df: pd.DataFrame, label: str, periods_back: int) -> pd.Series:
     """The percent-change series for one row of df -- Tier 8's "Growth
-    %" chart view, the toggle Kevin asked for after seeing a Bloomberg-
+    %" chart view, the toggle the owner asked for after seeing a Bloomberg-
     style chart that plotted YoY growth alongside the dollar amount.
     `periods_back` is 1 for QoQ (one quarter back) or 4 for YoY (four
     quarters back, i.e. the same quarter a year ago) in quarterly mode;
@@ -356,7 +356,7 @@ with tab_single:
         )
 
         # Tier 8: a "Growth %" view alongside the plain "Value" view,
-        # toggled rather than always-on -- Kevin's own words were
+        # toggled rather than always-on -- the owner's own words were
         # "growth rate is just as important as the dollar amount...
         # add it as a toggle-able option, not standard in every chart".
         # QoQ vs. YoY only makes sense as a separate choice in

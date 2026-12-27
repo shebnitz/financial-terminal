@@ -1399,7 +1399,7 @@ def company_name(cik: str) -> str:
 # writeup (period alignment, TTM math, the star-marking rule).
 #
 # Note on naming: "TEV" (Total Enterprise Value) and "EV" (Enterprise
-# Value) mean the same thing -- Kevin asked for the shorter "EV" label
+# Value) mean the same thing -- the owner asked for the shorter "EV" label
 # to match how he labels it on his own comps sheets, so that's what
 # this column (and the EV/Sales, EV/EBITDA, EV/EBIT multiples that
 # divide by it) is called everywhere below.
@@ -1428,7 +1428,7 @@ COMPARABLES_COLUMNS = [
 _COMPARABLES_MULTIPLE_COLUMNS = ["EV/Sales", "EV/EBITDA", "EV/EBIT", "P/E"]
 
 # Beta gets an Average too (a plain arithmetic mean, same as the four
-# multiples above), but no Median -- Kevin only asked for the average,
+# multiples above), but no Median -- the owner only asked for the average,
 # and it isn't part of the original screenshot's Valuation block, so it
 # gets its own small list rather than joining _COMPARABLES_MULTIPLE_COLUMNS
 # (which drives BOTH Average and Median).

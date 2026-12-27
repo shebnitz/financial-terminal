@@ -3,7 +3,7 @@
 **This file is the canonical, turnkey source of truth for this project.** It exists so that
 Claude Code (or any other LLM, or a human picking this up cold) can open this repo and have
 everything needed to keep building without re-deriving context: the full charter, every
-decision made and why, what's built, what's left, what's still open, and how Kevin likes to
+decision made and why, what's built, what's left, what's still open, and how the owner likes to
 work. It supersedes the Claude Docs charter as the living document — see Section 0 for why,
 and keep *this* file updated with every future change, the same discipline the old charter
 followed.
@@ -17,16 +17,16 @@ second source of truth always eventually does.
 
 ## 0. Why this file exists, and how to use it
 
-Kevin (the project owner) is a professional financial analyst / economic researcher with a
+The project owner is a professional financial analyst / economic researcher with a
 trading account, who is also learning Python, Git, and GitHub by building this project. The
-project has two purposes, stated by Kevin from the start: (1) build a genuinely useful free
+project has two purposes, stated by the owner from the start: (1) build a genuinely useful free
 financial-data terminal, and (2) learn Python/VS Code/GitHub along the way.
 
-As of **2026-12-26**, Kevin is weighing a switch from this Claude Docs + Cowork-style session
+As of **2026-12-26**, the owner is weighing a switch from this Claude Docs + Cowork-style session
 (file edits proxied through a device bridge: stage → edit → commit → verify, with no direct
 `device_bash` on his machine) to **Claude Code running directly in this repo**, specifically
 to speed up the build. Claude Code's convention of auto-loading a `CLAUDE.md` at the repo root
-as persistent project context is *exactly* the mechanism Kevin asked for when he said the
+as persistent project context is *exactly* the mechanism the owner asked for when he said the
 charter needs to be "the best possible source for a turnkey blueprint to hand off to another
 LLM, or in the event it needs to start from scratch." That's why this file exists, why it's
 named `CLAUDE.md` rather than `CHARTER.md`, and why it lives at the repo root instead of in
@@ -38,13 +38,13 @@ Claude's own Docs product.
 2. Read Section 2 (current state) and Section 3 (what's left) to know where to pick up.
 3. Read Section 4 (known gaps) before you assume a field "should" have data — some genuinely
    don't, for company-specific tagging reasons already diagnosed.
-4. Read Section 5 (working conventions) before you touch code — Kevin has specific, explicit
+4. Read Section 5 (working conventions) before you touch code — the owner has specific, explicit
    preferences about process (branches, PRs, who types the code, when to propose vs. build).
 5. Section 6 catalogs the existing teaching-style guides. They're historical — see that
    section for whether to keep writing them.
 
 **What changed vs. the old process:** the charter used to live as a Claude Doc and get updated
-by Claude through a docs-editing API. Going forward (if Kevin adopts Claude Code), **this
+by Claude through a docs-editing API. Going forward (if the owner adopts Claude Code), **this
 markdown file is the one to edit** — plain file edits, same as the code. The Claude Doc isn't
 being deleted; see Section 9 for the recommendation on what happens to it.
 
@@ -63,11 +63,11 @@ being deleted; see Section 9 for the recommendation on what happens to it.
 looks up any ticker's CIK, fetches its XBRL company facts, and builds a table for one of the
 three statements; `app.py` is the Streamlit GUI on top of it (ticker box, statement picker,
 CSV export); an offline test suite (3 tests, at charter-creation time — now 117) verifies the
-trickier parsing logic without touching the network. Kevin has it running end-to-end and is
+trickier parsing logic without touching the network. The owner has it running end-to-end and is
 partway through setting up Git/GitHub.
 
 **Purpose of this charter:** before writing more code, lock down the design of the two next
-major features Kevin wants — (1) a full field library with on/off toggles and named presets,
+major features the owner wants — (1) a full field library with on/off toggles and named presets,
 and (2) a 10-company peer comparison panel — so both get built once, correctly, instead of
 iterated on blind.
 
@@ -83,7 +83,7 @@ as a field-by-field spec rather than a narrative.)
    Beta, P/E, P/B, P/S) come from Finviz via the `finvizfinance` package instead: also free,
    but an unofficial scraper against Finviz's website rather than a sanctioned API. It's used
    sparingly, cached the same way SEC calls are, and every field it supplies is labeled
-   Finviz-sourced in the UI so Kevin always knows which numbers are SEC-official and which
+   Finviz-sourced in the UI so the owner always knows which numbers are SEC-official and which
    aren't.
 2. **SEC fair-access policy, respected by design.** Every request carries a real name + email
    in its User-Agent (`config.py` / `.env`), and responses are cached to disk (12-hour TTL) so
@@ -94,13 +94,13 @@ as a field-by-field spec rather than a narrative.)
    over cleverness, the data layer (`sec_edgar.py`) stays completely ignorant of the GUI so it
    can be tested and reasoned about on its own, and every roadmap tier (Section 1.7) maps to
    specific Python and Git concepts (Section 1.8).
-4. **Local-first scope — now provisional, not permanent.** The app runs on Kevin's machine via
+4. **Local-first scope — now provisional, not permanent.** The app runs on the owner's machine via
    VS Code today. His GitHub repo is already public, which is the one prerequisite for free
    deployment via Streamlit Community Cloud later — so this constraint can change (Section
    1.9), though there's no active plan to deploy yet.
 
 > **Note for whoever builds next:** principle 3 ("learning-first, code gets written and
-> explained, not just handed over") is the one principle in direct tension with Kevin's stated
+> explained, not just handed over") is the one principle in direct tension with the owner's stated
 > reason for considering Claude Code — speed. See Section 9 for how this tension should
 > probably resolve.
 
@@ -244,7 +244,7 @@ it's state-managed via `st.session_state` so a chosen preset survives switching 
 ### 1.5 Comparables Analysis Specification
 
 Shipped as the **"Comparables Analysis" tab** (renamed from the originally-planned "Peer
-Comparison" — Kevin supplied a real comps-table screenshot to match, so a fixed-shape
+Comparison" — the owner supplied a real comps-table screenshot to match, so a fixed-shape
 `build_comparables_table()` shipped instead of the more open-ended `build_peer_comparison()`
 originally sketched).
 
@@ -265,7 +265,7 @@ the bottom (no Median — see below). Up to 10 tickers at once.
 (`st.progress`), reusing the existing on-disk cache so a company already looked up in the
 Single Company tab doesn't get re-fetched. Deliberately not using threading/concurrency here
 at spec time: it would finish faster, but it also multiplies the risk of tripping SEC's rate
-limits and adds a layer of Python Kevin hadn't learned yet — flagged as a good Tier 5 stretch
+limits and adds a layer of Python the owner hadn't learned yet — flagged as a good Tier 5 stretch
 goal rather than a Tier 3 requirement. (**It was in fact built later, concurrently, in v1.7 —
 see Section 1.7, Tier 5 — bounded by `MAX_COMPARABLES_WORKERS` and a shared rate limiter.**)
 
@@ -285,7 +285,7 @@ quarter; this falls back to a starred annual total only when Q1–Q3 data is una
 **Known gap vs. original spec:** a shared Quarterly/TTM period-mode toggle (for both Single
 Company and Comparables Analysis) was specced but **not built** — Comparables Analysis is
 TTM-only, with no toggle, and Single Company has its own separate Annual/Quarterly control
-(Tier 4) rather than a shared one. Not currently prioritized; flag it if Kevin brings it up.
+(Tier 4) rather than a shared one. Not currently prioritized; flag it if the owner brings it up.
 
 ### 1.6 Technical Architecture
 
@@ -359,7 +359,7 @@ checklist checkmarks plus the version-history entries in 1.12.
 - [x] Add the "Comparables Analysis" tab (renamed from the originally-planned "Peer
   Comparison") and up-to-10-ticker input — done 2026-09-27
 - Superseded 2026-09-27: `build_comparables_table()` shipped instead of the more open-ended
-  `build_peer_comparison()` originally sketched, per Kevin's real comps-table screenshot. v1.2
+  `build_peer_comparison()` originally sketched, per the owner's real comps-table screenshot. v1.2
   (2026-09-28) renamed TEV to EV and added the Beta column/Average row, plus a `finvizfinance`
   parsing-bug fix.
 - [x] Integrate `finvizfinance` for Market cap / Beta / P/E / P/B / P/S, clearly labeled as
@@ -388,7 +388,7 @@ checklist checkmarks plus the version-history entries in 1.12.
 - [x] Concurrent/multithreaded peer fetching (with rate-limit safeguards) — done (v1.7)
 - [ ] Multipage Streamlit restructure — **not done**
 - [ ] Swap the JSON file cache for SQLite — **not done**
-- Long-term direction (Kevin's own framing, 2026-10-05): eventually push this toward something
+- Long-term direction (The owner's own framing, 2026-10-05): eventually push this toward something
   as close as possible to a Bloomberg Terminal, with as much agentic functionality as the
   free-data constraint allows — e.g. an MCP server (`edgartools` was the concrete example
   discussed) or a similar LLM-tool layer wired into the app itself, not just used to help build
@@ -398,7 +398,7 @@ checklist checkmarks plus the version-history entries in 1.12.
 
 **Tier 6 — Valuation Engine (Cost of Debt / Cost of Equity / WACC)** *(PLANNING ONLY — nothing
 shipped as code)*
-Bumped ahead of the remaining Tier 5 stretch items per Kevin's priority call (v1.8,
+Bumped ahead of the remaining Tier 5 stretch items per the owner's priority call (v1.8,
 2026-10-23). v1.9 (2026-10-24) added two checklist items specifically: a standalone Short-term
 debt/borrowings line item and Finance lease liabilities, both meant to be folded directly into
 the Total debt formula (Section 1.3) so it reflects the fullest interest-bearing debt figure
@@ -467,7 +467,7 @@ Weighted-avg-shares fields (v1.13).
    for free deployment via Streamlit Community Cloud. Section 1.2's "local-first" constraint is
    now provisional, not permanent — no immediate move to deploy, but nothing blocks it later.*
 5. **Comparables Analysis P/E basis and tab naming** — *Resolved 2026-09-27: built directly per
-   Kevin's explicit "update the code, plan, and charter accordingly" request (screenshot
+   the owner's explicit "update the code, plan, and charter accordingly" request (screenshot
    supplied), rather than flagged first per the usual working-agreement sequencing (Section
    1.10) — logged after the fact for visibility.* See Section 1.5 for the resolution itself.
 
@@ -477,7 +477,7 @@ let them live only in chat history.
 
 ### 1.10 Working Conventions & Preferences
 
-These are Kevin's explicit process preferences. They matter as much as the technical content —
+These are the owner's explicit process preferences. They matter as much as the technical content —
 read Section 9 (the Claude Code recommendation) for how to adapt the ones that were specific to
 the old collaboration style:
 
@@ -485,19 +485,19 @@ the old collaboration style:
    changes — the roadmap in Section 1.7 is the single source of truth for what's next.
 2. Every new function in `sec_edgar.py` gets an offline test before a feature is called "done,"
    matching the pattern already established.
-3. Kevin drives the terminal and VS Code himself for each build step; code gets written and
+3. The owner drives the terminal and VS Code himself for each build step; code gets written and
    explained, not just handed over — consistent with how the initial build and setup guide were
    done. **(This is the principle most directly in tension with "ramp up the speed of building
    out the app" — see Section 9.)**
-4. Claude proposes designs and flags open questions (Section 1.9); Kevin decides and approves
+4. Claude proposes designs and flags open questions (Section 1.9); the owner decides and approves
    scope before building begins on a tier.
-5. Nothing syncs to GitHub automatically — `git add`/`commit`/`push` only happens when Kevin
+5. Nothing syncs to GitHub automatically — `git add`/`commit`/`push` only happens when the owner
    runs it. Since the repo is public, double-check `.env` never shows up as tracked (`git
    status`) before any push.
 
 ### 1.11 Long-Term Vision
 
-Kevin's own framing (2026-10-05, reaffirmed 2026-10-23 when this section was added at v1.6):
+The owner's own framing (2026-10-05, reaffirmed 2026-10-23 when this section was added at v1.6):
 push this toward something as close as possible to a **Bloomberg-style terminal**, with as much
 agentic functionality as the free-data constraint allows. Added to the charter as "planning
 only — nothing shipped as code" at v1.6; it remains planning-only.
@@ -516,7 +516,7 @@ adopted yet — everything shipped so far is free).
 **Phased roadmap** (high-level, resequenceable) and a short list of open questions specific to
 this long-term vision exist in the original charter but were not re-transcribed verbatim into
 this file — if you pick up long-term-vision work, read the live Claude Docs charter's Section
-11 directly (or ask Kevin to confirm current priority) before committing to a specific build
+11 directly (or ask the owner to confirm current priority) before committing to a specific build
 order, since this section is explicitly speculative and was never prioritized against Tiers
 1–8.
 
@@ -534,7 +534,7 @@ decision gets made:
 - **v1.0** (2026-09-18) — initial charter.
 - **v1.1** (2026-09-27) — adds the Comparables Analysis data model (Price/Market Cap/TEV,
   Sales/EBITDA/EBIT/Earnings as TTM, EV/Sales/EV/EBITDA/EV/EBIT/P-E) to Section 1.5 and Tier
-  3's checklist, per Kevin's real comps-table screenshot.
+  3's checklist, per the owner's real comps-table screenshot.
 - **v1.2** (2026-09-28) — renames the TEV column to EV, adds a Beta column (with an
   Average-only summary row — no Median) to the Comparables Analysis table, and patches a
   `finvizfinance` parsing bug that was crashing every single ticker lookup.
@@ -558,7 +558,7 @@ decision gets made:
   shared rate limiter — no change to the table's contents, formatting, or per-ticker error
   isolation, just the speed.
 - **v1.8** (2026-10-23) — adds Tier 6, a Valuation Engine (Cost of Debt / Cost of Equity /
-  WACC) plan, bumped ahead of the remaining Tier 5 stretch items per Kevin's priority call.
+  WACC) plan, bumped ahead of the remaining Tier 5 stretch items per the owner's priority call.
   Planning only — nothing in this entry shipped as code.
 - **v1.9** (2026-10-24) — adds two Tier 6 checklist items: a standalone Short-term
   debt/borrowings line item and Finance lease liabilities, both folded directly into the Total
@@ -570,8 +570,8 @@ decision gets made:
   recomputed from TTM-summed inputs rather than averaged. See `TIER7_GUIDE.md`.
 - **v1.11** (2026-10-31) — adds and ships Tier 8, a Growth % (QoQ/YoY) toggle on the Trend
   chart (Single Company tab), switching between the plain $ amount/ratio line and a
-  percent-change line, per Kevin's own Bloomberg-style chart example. See `TIER8_GUIDE.md`.
-- **v1.12** (2026-11-01) — fixes a real Tier 7 TTM derivation bug Kevin caught by hand from
+  percent-change line, per the owner's own Bloomberg-style chart example. See `TIER8_GUIDE.md`.
+- **v1.12** (2026-11-01) — fixes a real Tier 7 TTM derivation bug the owner caught by hand from
   MSFT's own numbers on screen: the undisclosed-Q4 subtraction (full-year total minus
   nine-month cumulative) was picking its running baseline from whatever value already sat at
   that date on screen, which is wrong whenever a company (MSFT included) ALSO tags a genuine
@@ -580,7 +580,7 @@ decision gets made:
   2.8x ($249B shown instead of the real ~$90B). Fixed in `sec_edgar.py` so each cumulative
   chain tracks its own running total independently; two new regression tests pin it down with
   MSFT's real FY2026 revenue facts. See `TIER7_GUIDE.md`'s corrected Part 3.
-- **v1.13** (2026-11-01) — fixes a second Tier 7 TTM bug, caught by Kevin's own follow-up
+- **v1.13** (2026-11-01) — fixes a second Tier 7 TTM bug, caught by the owner's own follow-up
   question: does the same FY-minus-9-month derivation apply to Shares Outstanding? No — a
   weighted average doesn't accumulate across sub-periods the way a dollar flow does, so
   subtracting cumulative totals recovers noise, not a real quarter (MSFT's real
@@ -589,7 +589,7 @@ decision gets made:
   it `False` on Weighted avg. shares, basic/diluted — those two rows now correctly leave an
   undisclosed quarter blank instead of deriving garbage, and get no TTM value at all (summing a
   share count across quarters isn't a real concept). See `TIER7_GUIDE.md`'s corrected Part 3.
-- **v1.14** (2026-11-01) — fixes three SEC tag-coverage gaps Kevin flagged directly:
+- **v1.14** (2026-11-01) — fixes three SEC tag-coverage gaps the owner flagged directly:
   Depreciation and amortization was blank for MSFT and GOOG (both use the plain `Depreciation`
   tag — `DepreciationDepletionAndAmortization` is entirely unused by either company — confirmed
   live against data.sec.gov: MSFT FY2026 $34.3B, GOOG FY2025 $21.1B); Maturities/sales of
@@ -636,7 +636,7 @@ As of 2026-12-26, in this repo:
 - **`config.py`** (1,409 bytes) — reads SEC contact info from `.env`.
 - **`coverage_check.py`** (11,227 bytes) — a proactive diagnostic tool (built as part of the
   Tag Coverage work, not a numbered Tier) for checking whether a given ticker's real SEC filing
-  data actually populates every field the app expects, surfacing gaps before Kevin finds them
+  data actually populates every field the app expects, surfacing gaps before the owner finds them
   by hand.
 - **`tests/`** — 117 tests passing, across `test_sec_edgar.py`, `test_app.py`,
   `test_app_comparables.py`, `test_comparables.py`, `test_concurrent_comparables.py`,
@@ -658,7 +658,7 @@ As of 2026-12-26, in this repo:
   `TIER8_GUIDE.md` (no `TIER6_GUIDE.md` — Tier 6 is planning-only). See Section 6 for a full
   catalog.
 - Git: a public GitHub repo, with a working branch→PR→merge habit established since Tier 1.
-  Nothing auto-syncs — Kevin runs `git add`/`commit`/`push` himself.
+  Nothing auto-syncs — the owner runs `git add`/`commit`/`push` himself.
 
 All of the above is confirmed current as of this session (file sizes/mtimes cross-checked
 against the live repo on 2026-12-26).
@@ -692,7 +692,7 @@ In priority order, based on the charter's own sequencing and what's still open:
 6. **GOOG's Maturities/sales of investments tag** — flagged as still-open in the v1.14 version
    history entry; not yet investigated.
 
-None of these are currently blocked on a decision from Kevin — they're ready to pick up in
+None of these are currently blocked on a decision from the owner — they're ready to pick up in
 priority order whenever work resumes.
 
 ---
@@ -734,7 +734,7 @@ Keep this section honest and current — it's the "don't assume, check here firs
   a sandboxed cloud session rather than a developer machine with normal internet access, direct
   `curl`/`requests` calls to `data.sec.gov` may be blocked by an egress proxy — this was true of
   the Cowork-style session that did the v1.15 work. `coverage_check.py`, run directly on
-  Kevin's own machine (which has normal internet access), does not have this limitation and is
+  the owner's own machine (which has normal internet access), does not have this limitation and is
   the right tool for chasing any further tag-coverage gaps.
 
 ---
@@ -750,14 +750,14 @@ this project moves to Claude Code:
 - **Every new function gets an offline test before "done"** — unchanged, and should hold
   regardless of which tool is writing the code. 117 passing tests is the current baseline; keep
   it climbing, don't let it regress.
-- **"Kevin drives the terminal and VS Code himself... code gets written and explained, not
+- **"the owner drives the terminal and VS Code himself... code gets written and explained, not
   just handed over"** — this is the one preference in direct tension with "ramp up the speed of
-  building." If Kevin adopts Claude Code specifically for speed, this preference likely needs
+  building." If the owner adopts Claude Code specifically for speed, this preference likely needs
   explicit renegotiation: does he still want each change narrated/explained (just faster,
   without the device-bridge round-trip), or does he want Claude Code to move autonomously
   through a tier and report back? **Don't assume — ask, or infer from how the first Claude Code
   session actually goes and confirm.**
-- **"Claude proposes designs and flags open questions; Kevin decides and approves scope before
+- **"Claude proposes designs and flags open questions; the owner decides and approves scope before
   building begins on a tier"** — this should hold regardless of tooling. Tier 6 (Valuation
   Engine) is the next tier and hasn't had its design explicitly re-confirmed recently; good
   first move in a new Claude Code session is probably proposing Tier 6's concrete design before
@@ -776,13 +776,13 @@ this project moves to Claude Code:
 
 ## 6. Teaching Guides Catalog (historical — superseded by this file going forward)
 
-These were written during the "learning-first" phase of the project, each walking Kevin through
+These were written during the "learning-first" phase of the project, each walking the owner through
 one tier's changes line-by-line, plus the Python/Git concepts it introduced (Section 1.8).
 **Going forward, if the project moves to a fast-buildout Claude Code workflow, new guides in
 this style are probably not worth writing per-tier** — this `CLAUDE.md` file's Section 1.7 and
 the version history already capture *what* shipped and *why*; the teaching guides additionally
 captured *how*, narrated for a Python beginner. Whether to keep producing that narration is a
-process question for Kevin to decide (see Section 9) — these are preserved as-is either way,
+process question for the owner to decide (see Section 9) — these are preserved as-is either way,
 since they're useful reference even if the pace of new ones changes or stops.
 
 | File | Size | Covers |
@@ -791,16 +791,16 @@ since they're useful reference even if the pace of new ones changes or stops.
 | `SETUP_GUIDE.md` | 8,460 B | VS Code setup, running the app for the first time, Git/GitHub from zero (commits straight to `main`) |
 | `TIER1_GUIDE.md` | 9,206 B | Full field taxonomy + derived metrics; first guide to introduce the branch→PR→merge GitHub workflow (vs. `SETUP_GUIDE.md`'s direct-to-`main` commits) |
 | `TIER2_GUIDE.md` | 8,840 B | Field toggle & preset system; a specific Streamlit state-management gotcha worth understanding, not just working around |
-| `TIER3_GUIDE.md` | 12,450 B | Comparables Analysis — the comp table matching Kevin's real screenshot |
+| `TIER3_GUIDE.md` | 12,450 B | Comparables Analysis — the comp table matching the owner's real screenshot |
 | `TIER4_GUIDE.md` | 11,102 B | Annual/Quarterly toggle, clearer error messages; notes the fiscal-alignment checklist item was already satisfied by Tier 3 |
 | `TIER5_GUIDE.md` | 20,751 B | Trend chart, the `.bat` launcher, and concurrent peer fetching (both Tier 5 stretch goals, one guide) |
 | *(none)* | — | **Tier 6 has no guide** — it's planning-only, nothing shipped |
 | `TIER7_GUIDE.md` | 13,594 B | TTM column — including corrected sections documenting the two post-ship bugs (v1.12, v1.13) |
-| `TIER8_GUIDE.md` | 9,168 B | Growth % chart toggle, built per Kevin's "Azure is growing faster each quarter" screenshot request |
+| `TIER8_GUIDE.md` | 9,168 B | Growth % chart toggle, built per the owner's "Azure is growing faster each quarter" screenshot request |
 | `TAG_COVERAGE_GUIDE.md` | 25,306 B | Not a numbered Tier — documents every SEC tag-coverage gap found after real-world testing (META/TSLA initially, then MSFT/GOOG/ORCL), the `coverage_check.py` diagnostic tool, and a shipping-process walkthrough for each round |
 
 All guides are written in the same voice: narrated, beginner-aimed, explaining *why* a piece of
-syntax works the way it does, not just what to type. If Kevin wants this style preserved for
+syntax works the way it does, not just what to type. If the owner wants this style preserved for
 future work even under Claude Code, say so explicitly in a new session — it won't happen by
 default from this file alone.
 
@@ -846,58 +846,65 @@ desktop app's device link — not something to edit by hand.)
 
 ---
 
-## 8. Kevin's Email / Identity Note
+## 8. Privacy: Owner Identity
 
-`.env` / `.env.example` carry Kevin's SEC EDGAR contact info (name + email) — this is required
-by SEC's fair-access policy, is explicitly **not** a secret or an API key, and is meant to be
-present in `.env` (gitignored) but is also visible in the committed `.env.example` template
-with a placeholder... actually, double-check at a glance whether `.env.example` should carry a
-real email or a placeholder before any future public-facing work (e.g. a README rewrite, a blog
-post, a deployment) — treat it as Kevin's call, not something to change unilaterally.
+The repo is public, so it deliberately carries **no personal name or email** for the owner.
+The owner is referred to as "the owner" everywhere (code comments, guides, this file).
+
+- `.env` (gitignored, local only) holds the real SEC EDGAR contact name + email that SEC's
+  fair-access policy requires. It is not a secret or an API key, but it is personal.
+- `.env.example` (committed) carries placeholders only (`Your Name` / `you@example.com`).
+  Never put a real name or email back into it, or into any other tracked file.
+- Before any push, check `git status` that `.env` isn't tracked, and grep the diff for
+  personal names/emails.
+- Older git commits still carry the owner's name/email in their author metadata. Rewriting
+  public history to remove that is a separate, explicit decision for the owner -- don't do it
+  unilaterally. Future commits from the owner's machine should use GitHub's private
+  `noreply` address (GitHub Settings -> Emails -> "Keep my email addresses private").
 
 ---
 
 ## 9. Recommendation: Claude Code vs. continuing in this environment
 
-Kevin asked directly: *"What do you think about switching to Claude Code? handing the project
+The owner asked directly: *"What do you think about switching to Claude Code? handing the project
 over."* Direct answer: **yes, recommend switching**, for two concrete reasons specific to how
 this project has actually been built so far, not a generic endorsement:
 
 1. **The device-bridge overhead this session's workflow has required is real and sizable.**
    Every code change this session (and, per the version history, likely every prior session too)
    has gone through a stage → edit-in-cloud-workspace → `SendUserFile` → commit-back-to-device →
-   verify cycle, because this Cowork-style session has no direct shell access on Kevin's
-   machine. Claude Code runs *in* the repo on Kevin's machine directly — file edits and test runs
+   verify cycle, because this Cowork-style session has no direct shell access on the owner's
+   machine. Claude Code runs *in* the repo on the owner's machine directly — file edits and test runs
    happen in place, with no round-trip. For a project at this stage (117 tests, 8+ shipped
    tiers, active bug-fixing against real SEC data) that overhead compounds every session.
 2. **Claude Code's own `CLAUDE.md` convention is a better-fitting home for exactly the "turnkey
-   blueprint" Kevin asked for than a Claude Doc is.** A Claude Doc is excellent for collaborative
+   blueprint" the owner asked for than a Claude Doc is.** A Claude Doc is excellent for collaborative
    editing with suggestions/comments, but it's a side artifact Claude has to explicitly fetch
    section-by-section; `CLAUDE.md` loads automatically as context the moment Claude Code opens
    this repo. That's why this file exists and is named what it's named.
 
 **What this means for the "learning-first" principle (Section 1.2, principle 3) and the
-explicit working convention that "Kevin drives the terminal... code gets written and explained,
+explicit working convention that "the owner drives the terminal... code gets written and explained,
 not just handed over" (Section 1.10):** these were written for the old workflow and are in real
 tension with "ramp up the speed of building out the app." They don't have to be abandoned —
 Claude Code can still explain what it's doing and still default to proposing a tier's design
 before building it (Section 1.10's working agreement can hold regardless of tool) — but the
-"Kevin types every command himself" habit specifically is probably not compatible with "faster."
-**This is worth Kevin explicitly deciding, not assuming.** A reasonable middle path: Claude Code
+"the owner types every command himself" habit specifically is probably not compatible with "faster."
+**This is worth the owner explicitly deciding, not assuming.** A reasonable middle path: Claude Code
 moves autonomously through implementation within an approved tier's scope, but still proposes
 the tier's design first and still writes clear commit messages/explanations — faster on
 mechanics, same on process discipline.
 
 **What should happen to the live Claude Docs charter** (`520a4d43-dd8d-4fb6-a0fb-3c3b090418e4`):
 recommend treating it as the frozen historical record as of v1.15, and making `CLAUDE.md` the
-one actively-updated document going forward. Two reasonable options, Kevin's call:
+one actively-updated document going forward. Two reasonable options, the owner's call:
 - **Freeze it** — leave it exactly as-is, a clean v1.0→v1.15 decision log, and never edit it
   again. `CLAUDE.md`'s Section 1.12 already carries the full version history forward.
-- **Keep it as a secondary mirror** — occasionally re-sync it from `CLAUDE.md` if Kevin wants a
+- **Keep it as a secondary mirror** — occasionally re-sync it from `CLAUDE.md` if the owner wants a
   nicely-formatted, commentable, shareable version outside of GitHub (e.g. to show someone the
   project's history without giving them repo access). This is extra upkeep with no clear
   payoff unless that sharing need actually comes up.
 
-Given Kevin's own stated priority (speed), **freezing it is the simpler, lower-maintenance
+Given the owner's own stated priority (speed), **freezing it is the simpler, lower-maintenance
 choice** and is the default recommendation — but it's genuinely a judgment call with no wrong
-answer, so worth a one-line confirmation from Kevin rather than deciding it silently.
+answer, so worth a one-line confirmation from the owner rather than deciding it silently.

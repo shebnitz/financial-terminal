@@ -164,7 +164,7 @@ def test_ttm_window_uses_full_history_even_when_display_shows_fewer_periods(monk
 
 
 def test_ttm_column_derives_the_undisclosed_q4_from_the_10k_full_year_total_not_double_counted(monkeypatch):
-    """The real-world case Kevin asked about directly: most companies
+    """The real-world case the owner asked about directly: most companies
     (MSFT included -- fiscal year ending 6/30) never separately disclose
     a discrete Q4 line item. The 10-K only reports the FULL FISCAL YEAR
     cumulative total (here, a ~365-day entry ending 6/30, filed as a
@@ -206,7 +206,7 @@ def test_ttm_column_derives_the_undisclosed_q4_from_the_10k_full_year_total_not_
 
 
 def test_ttm_column_correct_against_msfts_real_fy2026_revenue_facts(monkeypatch):
-    """Kevin caught this one by hand: the previous version of this very
+    """The owner caught this one by hand: the previous version of this very
     test file (same name's predecessor) used a synthetic fixture where
     every quarter shared one cumulative chain -- it never exercised the
     real-world case where a company ALSO tags a discrete standalone
@@ -218,7 +218,7 @@ def test_ttm_column_correct_against_msfts_real_fy2026_revenue_facts(monkeypatch)
     for the _quarterly_points()-level version of this same proof). This
     is the same real MSFT FY2026 numbers (fetched live from
     data.sec.gov), one level up, through the actual build_statement()
-    TTM path Kevin was looking at on screen."""
+    TTM path the owner was looking at on screen."""
     msft_real_facts = {
         "entityName": "Microsoft Corporation",
         "facts": {

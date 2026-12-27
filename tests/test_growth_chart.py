@@ -1,7 +1,7 @@
 """
 Tests for Tier 8's "Growth %" chart view: a toggle on the Trend chart
 (Tier 5) that switches between the plain dollar/value line and a QoQ or
-YoY percent-change line, per Kevin's own Bloomberg-style chart example.
+YoY percent-change line, per the owner's own Bloomberg-style chart example.
 
 Same split as test_trend_chart.py: plain pytest tests for the pure
 _growth_series() helper, plus a few AppTest-level checks that the new
@@ -117,7 +117,7 @@ FIVE_QUARTER_DF = pd.DataFrame(
 
 
 def test_default_chart_view_is_value_not_growth(monkeypatch):
-    # Kevin asked for growth as a toggle-able EXTRA, not the default --
+    # The owner asked for growth as a toggle-able EXTRA, not the default --
     # "not standard in every chart".
     _install_fakes(monkeypatch, FIVE_QUARTER_DF)
     at = AppTest.from_file(APP_PATH).run()

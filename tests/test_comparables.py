@@ -176,7 +176,7 @@ def test_build_comparables_table_average_and_median_only_fill_multiple_columns(m
     assert df.loc["Median", "EV/Sales"] == expected_avg  # only two values -- mean == median here
 
     # Beta gets an Average (plain arithmetic mean) but deliberately no
-    # Median -- Kevin only asked for the average.
+    # Median -- the owner only asked for the average.
     assert df.loc["Average", "Beta"] == (1.1 + 0.9) / 2
     assert pd.isnull(df.loc["Median", "Beta"])
 
@@ -211,7 +211,7 @@ def test_get_market_data_wraps_any_finviz_failure_in_market_data_error(monkeypat
 
 def test_finviz_number_convert_patch_handles_whitespace_only_values():
     # Regression test for a real finvizfinance 1.5.0 bug hit live on
-    # Kevin's machine (Sept 2026): as of a recent finviz.com change,
+    # the owner's machine (Sept 2026): as of a recent finviz.com change,
     # some fundament fields come back as whitespace-only text (e.g. a
     # non-breaking space) instead of a real value or "-". The library's
     # OWN number_convert() only checks for a truly empty string or a
