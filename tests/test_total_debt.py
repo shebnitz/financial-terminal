@@ -17,6 +17,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import pandas as pd  # noqa: E402
+
 import sec_edgar  # noqa: E402
 
 END = "2026-09-30"
@@ -262,3 +264,105 @@ def test_total_debt_incl_operating_leases_needs_debt_and_tolerates_no_leases(mon
 
 def test_leverage_preset_shows_the_new_row():
     assert "Total debt incl. operating leases" in sec_edgar.PRESETS_BY_LABEL["Leverage Mode"].fields
+
+
+# ---------------------------------------------------------------------------
+# v1.26: Total debt broken out into its parts (sub-rows under the total)
+# ---------------------------------------------------------------------------
+
+FY_END, Q_END = "2025-09-27", "2025-12-27"
+
+
+def _two_period_facts(fy_tags: dict[str, float], q_tags: dict[str, float]) -> dict:
+    """AAPL-shaped: a fiscal year-end (10-K) and the next quarter (10-Q)."""
+    tags: dict[str, list] = {}
+    for end, form, vals in ((FY_END, "10-K", fy_tags), (Q_END, "10-Q", q_tags)):
+        for tag, val in vals.items():
+            tags.setdefault(tag, []).append(_instant(end, val * M, form))
+    return {"entityName": "Fake Corp", "facts": {"us-gaap": {t: {"units": {"USD": v}} for t, v in tags.items()}}}
+
+
+AAPL_FY = {"CommercialPaper": 7_979, "LongTermDebtCurrent": 12_350, "LongTermDebtNoncurrent": 78_328,
+           "FinanceLeaseLiabilityCurrent": 600, "FinanceLeaseLiabilityNoncurrent": 900,
+           "OperatingLeaseLiability": 12_000}
+AAPL_Q = {"CommercialPaper": 1_997, "LongTermDebtCurrent": 9_906, "LongTermDebtNoncurrent": 68_208}
+
+
+def _aapl_sheet(monkeypatch):
+    monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: _two_period_facts(AAPL_FY, AAPL_Q))
+    return sec_edgar.build_statement("0000000000", "Balance Sheet", n_periods=2)
+
+
+def test_parts_add_up_to_total_debt_in_every_period(monkeypatch):
+    df = _aapl_sheet(monkeypatch)
+    for end in (FY_END, Q_END):
+        parts = df.loc[list(sec_edgar.DEBT_PARTS), end].fillna(0).sum()
+        assert parts == df.loc["Total debt", end]
+    assert _row(df, sec_edgar.DEBT_PART_FINANCE_LEASES, FY_END) == 1_500
+    assert _row(df, sec_edgar.DEBT_PART_FINANCE_LEASES, Q_END) is None
+    assert _row(df, sec_edgar.DEBT_PART_OPERATING_LEASES, FY_END) == 12_000
+
+
+def test_missing_parts_flags_a_part_reported_in_another_period(monkeypatch):
+    df = _aapl_sheet(monkeypatch)
+    flagged = sec_edgar.missing_parts("Balance Sheet", df)
+    assert flagged == {(sec_edgar.DEBT_PART_FINANCE_LEASES, Q_END), (sec_edgar.DEBT_PART_OPERATING_LEASES, Q_END)}
+
+
+def test_missing_parts_ignores_parts_never_reported_or_only_zero():
+    labels = ["Total debt", sec_edgar.DEBT_PART_SHORT_TERM, sec_edgar.DEBT_PART_FINANCE_LEASES]
+    df = pd.DataFrame({"a": [100.0, 0.0, None], "b": [90.0, None, None]}, index=labels)
+    assert sec_edgar.missing_parts("Balance Sheet", df) == set()
+
+
+def test_lease_inclusive_tags_note_why_finance_leases_add_nothing(monkeypatch):
+    # T shape: the debt lines are lease-inclusive tags, so the separately
+    # tagged finance leases contribute nothing -- and the table says why.
+    df = _balance_sheet(
+        monkeypatch,
+        {"DebtCurrent": 9_000, "LongTermDebtAndCapitalLeaseObligations": 127_000, "FinanceLeaseLiability": 1_400},
+    )
+    assert _row(df, sec_edgar.DEBT_PART_FINANCE_LEASES) is None
+    assert "lease-inclusive" in df.attrs[sec_edgar.DEBT_NOTES_KEY][sec_edgar.DEBT_PART_FINANCE_LEASES][END]
+    flagged = sec_edgar.missing_parts("Balance Sheet", df)
+    assert (sec_edgar.DEBT_PART_FINANCE_LEASES, END) not in flagged
+
+
+def test_short_term_notes_for_debt_current_and_one_balance_tagged_twice():
+    srcs = {"Long-term debt, current portion": "DebtCurrent"}
+    parts = sec_edgar.debt_components({"Short-term borrowings": 5, "Long-term debt, current portion": 20,
+                                       sec_edgar.SOURCES_KEY: srcs})
+    assert parts[sec_edgar.DEBT_PART_SHORT_TERM] == (None, "included in current portion (DebtCurrent)")
+    parts = sec_edgar.debt_components({"Short-term borrowings": 5_089, "Long-term debt, current portion": 5_059})
+    assert parts[sec_edgar.DEBT_PART_SHORT_TERM][0] is None
+    assert "tagged twice" in parts[sec_edgar.DEBT_PART_SHORT_TERM][1]
+
+
+def test_sub_rows_follow_their_parent_and_have_no_checkbox():
+    assert sec_edgar.DEBT_PART_SHORT_TERM not in sec_edgar.statement_field_labels("Balance Sheet")
+    grouped = [label for g in sec_edgar.statement_categories("Balance Sheet").values() for label in g]
+    assert not set(grouped) & set(sec_edgar.child_rows("Balance Sheet"))
+    labels = ["Total assets", "Total debt", sec_edgar.DEBT_PART_CURRENT,
+              "Total debt incl. operating leases", sec_edgar.DEBT_PART_OPERATING_LEASES]
+    shown = sec_edgar.rows_to_show("Balance Sheet", labels, {"Total debt": True,
+                                                            "Total debt incl. operating leases": False})
+    assert shown == ["Total assets", "Total debt", sec_edgar.DEBT_PART_CURRENT]
+    assert sec_edgar.display_labels("Balance Sheet")[sec_edgar.DEBT_PART_CURRENT] == "Current portion of long-term debt"
+
+
+def test_app_shows_parts_indented_with_missing_flags(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: _two_period_facts(AAPL_FY, AAPL_Q))
+    monkeypatch.setattr(sec_edgar, "get_cik_for_ticker", lambda ticker: "0000320193")
+    monkeypatch.setattr(sec_edgar, "company_name", lambda cik: "Fake Corp")
+    app_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")
+    at = AppTest.from_file(app_path, default_timeout=30).run()
+    [sb for sb in at.sidebar.selectbox if sb.label == "Statement"][0].select("Balance Sheet").run()
+    [b for b in at.sidebar.button if b.label == "Fetch data"][0].click().run()
+    assert not at.exception, at.exception
+    table = at.dataframe[0].value
+    assert "\u2003↳ Finance lease liabilities" in table.index
+    assert table.loc["\u2003↳ Finance lease liabilities", Q_END] == "⚠ missing"
+    assert table.loc["Total debt", Q_END].startswith("⚠ ")
+    assert table.loc["Total debt", FY_END] == f"{7_979 + 12_350 + 78_328 + 1_500:,}"

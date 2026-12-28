@@ -9,7 +9,7 @@ and keep *this* file updated with every future change, the same discipline the o
 followed.
 
 Last synced from the Claude Docs charter (`520a4d43-dd8d-4fb6-a0fb-3c3b090418e4`) at **v1.15
-(2026-12-20)**; maintained directly in this file since then (current: **v1.25, 2026-12-28**). If you change scope, ship a tier, fix a bug, or make a decision worth
+(2026-12-20)**; maintained directly in this file since then (current: **v1.26, 2026-12-28**). If you change scope, ship a tier, fix a bug, or make a decision worth
 remembering, update this file in the same commit/session — don't let it drift the way a
 second source of truth always eventually does.
 
@@ -64,7 +64,7 @@ being deleted; see Section 9 for the recommendation on what happens to it.
 **Status as of this charter:** the first working slice is built and running — `sec_edgar.py`
 looks up any ticker's CIK, fetches its XBRL company facts, and builds a table for one of the
 three statements; `app.py` is the Streamlit GUI on top of it (ticker box, statement picker,
-CSV export); an offline test suite (3 tests, at charter-creation time — now 302) verifies the
+CSV export); an offline test suite (3 tests, at charter-creation time — now 309) verifies the
 trickier parsing logic without touching the network. The owner has it running end-to-end and is
 partway through setting up Git/GitHub.
 
@@ -220,6 +220,7 @@ Section 4.
 | Free cash flow | Net cash from operating activities − Capital expenditures |
 | **Total debt** | Short-term borrowings + Long-term debt, current portion + Long-term debt + Finance lease liabilities — tag-aware, see note below (v1.16) |
 | **Total debt incl. operating leases** | Total debt + Operating lease liabilities, total (v1.25; blank when Total debt is blank) |
+| ↳ *parts* (v1.26) | Indented sub-rows under each total: Short-term borrowings, Current portion of long-term debt, Long-term debt non-current, Finance lease liabilities (under Total debt); Operating lease liabilities (under incl. operating leases). Each shows what it *contributes*, so they add up to the total exactly |
 | Debt / equity | Total debt / Total stockholders' equity |
 | Current ratio | Total current assets / Total current liabilities |
 | LT (non-current) liabilities | `LiabilitiesNoncurrent` tag when reported; else Total liabilities − Total current liabilities |
@@ -234,6 +235,14 @@ Section 4.
 > Validated against live SEC data for ORCL, GOOGL, MSFT, AAPL, META, AMZN, TSLA, NVDA, KO, T,
 > IBM — e.g. T FY2025 = $136,100M, matching its `LongTermDebt` + finance leases exactly.
 > Residual imperfections are listed in Section 4.
+>
+> **Total debt's breakdown (v1.26).** `debt_components()` returns each part's contribution and,
+> when a reported part adds nothing, why (`df.attrs["_debt_notes"]`, shown as "in other line").
+> The parts are `DerivedMetric`s with `parent=` set: no sidebar checkbox, shown indented (↳)
+> whenever the parent row is (`rows_to_show()`). `missing_parts()` flags a part that's blank in
+> a period while another period of the same table reports a non-zero value — the table shades
+> that cell and its total amber ("⚠ missing") so a smaller quarter reads as missing data, not
+> less debt. Values are never filled in or carried forward.
 
 #### Market data (Finviz-sourced, via `finvizfinance`'s `stock_fundament()`)
 
@@ -877,6 +886,22 @@ decision gets made:
   $106.5B → $133.9B; AMZN $194.8B → $295.1B; ORCL $145.4B → $187.9B; GOOGL $129.8B → $150.3B;
   AAPL $81.6B → $94.5B; T $159.6B → $178.1B. 4 new offline tests (`tests/test_total_debt.py`);
   302 passing.
+- **v1.26** (2026-12-28) — **Total debt, itemized**, at the owner's request: stay consistent
+  period over period and make missing data visible. Under Total debt the Single Company table
+  now shows its parts as indented sub-rows (↳ Short-term borrowings, Current portion of
+  long-term debt, Long-term debt non-current, Finance lease liabilities), and under Total debt
+  incl. operating leases its operating lease part. Each part shows what it contributes, so the
+  parts add up to the total exactly; a part reported but already inside another line (T's
+  lease-inclusive tags, IBM's balance tagged twice, TSLA's `DebtCurrent`) reads "in other line".
+  Totals are shaded and bold, parts grey; a part missing in a period where another period
+  reports it is shaded amber with "⚠ missing", and so is the total it understates. Parts have no
+  sidebar checkbox — they follow their total — and go into the CSV as "Total debt: …" rows.
+  `_total_debt()` is now the sum of `debt_components()`; no total changed. Live check, 10
+  companies × annual and quarterly: parts equal the total in every period. Gaps it surfaces:
+  AAPL and IBM tag finance leases only at fiscal year-end, AAPL and KO operating leases too;
+  META's current portion of long-term debt, and GOOGL's and KO's short-term borrowings, are
+  missing in some quarters. 7 new offline tests (`tests/test_total_debt.py`, incl. an AppTest);
+  309 passing.
 - **v1.19.1** (2026-12-27) — the desktop launcher now pulls the latest `main` and installs any
   new requirements before starting the app, so a merged PR is one double-click away from being
   tested. No app code changed.
@@ -885,7 +910,7 @@ decision gets made:
 
 ## 2. Current State: What's Built
 
-As of 2026-12-28 (v1.25), in this repo:
+As of 2026-12-28 (v1.26), in this repo:
 
 - **`sec_edgar.py`** (77,598 bytes) — the data layer. `STATEMENTS` tag map covering all three
   statements per Section 1.3 above, `build_statement()` with the first-tag-wins fallback
@@ -923,7 +948,7 @@ As of 2026-12-28 (v1.25), in this repo:
   Tag Coverage work, not a numbered Tier) for checking whether a given ticker's real SEC filing
   data actually populates every field the app expects, surfacing gaps before the owner finds them
   by hand.
-- **`tests/`** — 302 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_beta.py`, `test_excel_export.py`, `test_damodaran_industry.py`, `test_dcf.py`, `test_consensus.py`, `test_app.py`,
+- **`tests/`** — 309 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_beta.py`, `test_excel_export.py`, `test_damodaran_industry.py`, `test_dcf.py`, `test_consensus.py`, `test_app.py`,
   `test_app_comparables.py`, `test_comparables.py`, `test_concurrent_comparables.py`,
   `test_coverage_check.py`, `test_dollar_units.py`, `test_error_handling.py`,
   `test_growth_chart.py`, `test_period_type.py`, `test_trend_chart.py`, `test_ttm_column.py`.
@@ -1009,6 +1034,9 @@ Keep this section honest and current — it's the "don't assume, check here firs
   only the non-current part in quarters (~$3.6B of current missing). Shown as tagged, never
   carried forward. The balance-sheet liability also differs from the Valuation tab's
   capitalized-lease PV, which discounts the 10-K payment schedule at the Cost of Debt.
+  (6) Since v1.26 the table flags these gaps (amber "⚠ missing") rather than hiding them. Also
+  surfaced: META's current portion of long-term debt and GOOGL's / KO's short-term borrowings
+  are blank in some quarters — candidate tag fixes, not yet investigated.
 - **Investing-activities gaps (found v1.16, not yet fixed):** META Maturities/sales of
   investments is blank (and its FY2025 Q4 Purchases can't be derived — the annual figure and
   the 9-month cumulative sit under different tags); NVDA and ORCL have blank quarters in
@@ -1097,8 +1125,8 @@ Replaces Section 1.10 items 3 and 5 for Claude Code work; everything else in 1.1
    opens a PR — without stopping for step-by-step approval.
 3. **The owner merges every PR.** Claude never pushes to or merges into `main`. Each merged PR is
    the owner's checkpoint.
-4. **Every new function gets an offline test before "done."** The suite only grows (302 at
-   v1.25).
+4. **Every new function gets an offline test before "done."** The suite only grows (309 at
+   v1.26).
 5. **PR summaries instead of teaching guides.** Each PR states what changed, why, the visible
    effect on numbers, and what live-data checks ran. A narrated `TIERx_GUIDE.md` only when the
    owner asks for one.

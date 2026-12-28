@@ -987,11 +987,33 @@ def _same_figure(a: float | None, b: float | None, tolerance: float = 0.02) -> b
     return abs(a - b) / max(abs(a), abs(b)) <= tolerance
 
 
-def _total_debt(r: dict) -> float | None:
-    """Total interest-bearing debt for one period:
-    Short-term borrowings + Long-term debt (current + non-current) +
-    Finance lease liabilities -- minus whatever a lease-inclusive or
-    all-in tag (see the sets above) already rolled into a debt line.
+# v1.26: Total debt's parts, as their own rows under it (the owner's ask:
+# see what's missing in a given period, e.g. finance leases tagged only at
+# fiscal year-end). Each part shows what it CONTRIBUTES to the total, so
+# the parts always add up to it exactly -- a part that's already inside
+# another line contributes nothing and says so (see debt_components()).
+DEBT_PART_SHORT_TERM = "Total debt: short-term borrowings"
+DEBT_PART_CURRENT = "Total debt: current portion of long-term debt"
+DEBT_PART_NONCURRENT = "Total debt: long-term debt, non-current"
+DEBT_PART_FINANCE_LEASES = "Total debt: finance lease liabilities"
+DEBT_PART_OPERATING_LEASES = "Total debt incl. operating leases: operating lease liabilities"
+DEBT_PARTS = (DEBT_PART_SHORT_TERM, DEBT_PART_CURRENT, DEBT_PART_NONCURRENT, DEBT_PART_FINANCE_LEASES)
+
+# build_statement() stores, per part and period, why a part contributes
+# nothing even though the company reported it: {label: {end: note}}.
+DEBT_NOTES_KEY = "_debt_notes"
+
+
+def debt_components(r: dict) -> dict[str, tuple[float | None, str | None]]:
+    """Total debt's parts for one period: {part label: (contribution,
+    note)}. Contribution is None when the part adds nothing to the total;
+    note then says why, when it was reported but is already inside another
+    line (None = simply not reported this period).
+
+    Total debt = Short-term borrowings + Long-term debt (current +
+    non-current) + Finance lease liabilities -- minus whatever a
+    lease-inclusive or all-in tag (see the sets above) already rolled into
+    a debt line.
 
     Known imperfection: a company that folds finance leases into its
     plain LongTermDebtNoncurrent line (IBM looks like one, ~$1B) gets
@@ -1004,36 +1026,70 @@ def _total_debt(r: dict) -> float | None:
 
     current = r.get("Long-term debt, current portion")
     short_term = r.get("Short-term borrowings")
-    debt_lines = [r.get("Long-term debt"), current]
-    if current_src not in INCLUDES_SHORT_TERM_DEBT_TAGS and not _same_figure(short_term, current):
-        # _same_figure: IBM tags its one "Short-term debt" balance-sheet
-        # line (commercial paper + current maturities) under BOTH
-        # ShortTermBorrowings ($5,089M) and
-        # LongTermDebtAndCapitalLeaseObligationsCurrent ($5,059M) at
-        # FY2024 -- one number reported twice, not two debts. Two
-        # genuinely separate balances matching within 2% would be a
-        # coincidence; KO's commercial paper ($1,495M) vs. its current
-        # maturities ($1,822M) is the normal, distinct case.
-        debt_lines.append(short_term)
-    if all(v is None for v in debt_lines):
-        # No actual debt line reported this period: show blank rather than
-        # a "Total debt" made of nothing but leases.
-        return None
+    parts: dict[str, tuple[float | None, str | None]] = {
+        DEBT_PART_SHORT_TERM: (short_term, None),
+        DEBT_PART_CURRENT: (current, None),
+        DEBT_PART_NONCURRENT: (r.get("Long-term debt"), None),
+    }
+    if short_term is not None:
+        if current_src in INCLUDES_SHORT_TERM_DEBT_TAGS:
+            # DebtCurrent is ALL current debt (TSLA), short-term included.
+            parts[DEBT_PART_SHORT_TERM] = (None, "included in current portion (DebtCurrent)")
+        elif _same_figure(short_term, current):
+            # IBM tags its one "Short-term debt" balance-sheet line
+            # (commercial paper + current maturities) under BOTH
+            # ShortTermBorrowings ($5,089M) and
+            # LongTermDebtAndCapitalLeaseObligationsCurrent ($5,059M) at
+            # FY2024 -- one number reported twice, not two debts. Two
+            # genuinely separate balances matching within 2% would be a
+            # coincidence; KO's commercial paper ($1,495M) vs. its current
+            # maturities ($1,822M) is the normal, distinct case.
+            parts[DEBT_PART_SHORT_TERM] = (None, "same balance as current portion (tagged twice)")
 
-    parts = list(debt_lines)
     lease_current = r.get("Finance lease liabilities, current")
     lease_noncurrent = r.get("Finance lease liabilities, non-current")
+    lease_total = r.get("Finance lease liabilities, total")
     if lease_current is None and lease_noncurrent is None:
         # Only a total is known (MSFT) -- add it only if neither debt
         # line already carries leases.
-        if not (current_has_leases or noncurrent_has_leases):
-            parts.append(r.get("Finance lease liabilities, total"))
+        if lease_total is not None and (current_has_leases or noncurrent_has_leases):
+            parts[DEBT_PART_FINANCE_LEASES] = (None, "included in the debt lines (lease-inclusive tag)")
+        else:
+            parts[DEBT_PART_FINANCE_LEASES] = (lease_total, None)
     else:
+        counted = []
         if not current_has_leases:
-            parts.append(lease_current)
+            counted.append(lease_current)
         if not noncurrent_has_leases:
-            parts.append(lease_noncurrent)
-    return _safe_add(*parts)
+            counted.append(lease_noncurrent)
+        value = _safe_add(*counted)
+        note = None
+        if value is None:
+            note = "included in the debt lines (lease-inclusive tag)"
+        parts[DEBT_PART_FINANCE_LEASES] = (value, note)
+    return parts
+
+
+def _total_debt(r: dict) -> float | None:
+    """Total interest-bearing debt for one period: the sum of
+    debt_components(). Blank when no actual debt line (short-term,
+    current or non-current) is reported -- never a "Total debt" made of
+    nothing but leases."""
+    parts = debt_components(r)
+    if all(parts[label][0] is None for label in (DEBT_PART_SHORT_TERM, DEBT_PART_CURRENT, DEBT_PART_NONCURRENT)):
+        return None
+    return _safe_add(*(value for value, _ in parts.values()))
+
+
+def _debt_part(label: str) -> Callable[[dict], float | None]:
+    """A derived-metric formula for one of Total debt's parts -- blank in
+    any period where Total debt itself is blank, so the parts always add
+    up to the total shown above them."""
+    def formula(r: dict) -> float | None:
+        if _total_debt(r) is None:
+            return None
+        return debt_components(r)[label][0]
+    return formula
 
 
 @dataclass
@@ -1042,6 +1098,11 @@ class DerivedMetric:
     formula: Callable[[dict[str, float | None]], float | None]
     fmt: str = "dollar"  # "dollar" | "pct" | "ratio" -- how app.py should display it
     category: str = "Other"
+    # v1.26: a part of another row (Total debt's breakdown). It has no
+    # sidebar checkbox of its own: it's shown, indented, whenever its
+    # parent row is.
+    parent: str | None = None
+    display: str | None = None  # the label shown, indented, under the parent
 
 
 DERIVED_METRICS: dict[str, list[DerivedMetric]] = {
@@ -1090,6 +1151,14 @@ DERIVED_METRICS: dict[str, list[DerivedMetric]] = {
             _total_debt,
             category="Leverage & liquidity",
         ),
+        DerivedMetric(DEBT_PART_SHORT_TERM, _debt_part(DEBT_PART_SHORT_TERM), category="Leverage & liquidity",
+                      parent="Total debt", display="Short-term borrowings"),
+        DerivedMetric(DEBT_PART_CURRENT, _debt_part(DEBT_PART_CURRENT), category="Leverage & liquidity",
+                      parent="Total debt", display="Current portion of long-term debt"),
+        DerivedMetric(DEBT_PART_NONCURRENT, _debt_part(DEBT_PART_NONCURRENT), category="Leverage & liquidity",
+                      parent="Total debt", display="Long-term debt, non-current"),
+        DerivedMetric(DEBT_PART_FINANCE_LEASES, _debt_part(DEBT_PART_FINANCE_LEASES),
+                      category="Leverage & liquidity", parent="Total debt", display="Finance lease liabilities"),
         DerivedMetric(
             # v1.25: Total debt + the balance-sheet operating lease liability
             # (ASC 842) -- the lease-adjusted debt valuations use. Blank when
@@ -1099,6 +1168,13 @@ DERIVED_METRICS: dict[str, list[DerivedMetric]] = {
             lambda r: (None if r.get("Total debt") is None
                        else _safe_add(r.get("Total debt"), r.get("Operating lease liabilities, total"))),
             category="Leverage & liquidity",
+        ),
+        DerivedMetric(
+            DEBT_PART_OPERATING_LEASES,
+            lambda r: None if r.get("Total debt") is None else r.get("Operating lease liabilities, total"),
+            category="Leverage & liquidity",
+            parent="Total debt incl. operating leases",
+            display="Operating lease liabilities",
         ),
         DerivedMetric(
             "LT (non-current) liabilities",
@@ -1149,7 +1225,61 @@ def statement_field_labels(statement: str) -> list[str]:
     toggles before any data has been fetched."""
     items = STATEMENTS.get(statement, [])
     metrics = DERIVED_METRICS.get(statement, [])
-    return [item.label for item in items] + [m.label for m in metrics]
+    # Sub-rows (Total debt's parts) have no checkbox: they follow their
+    # parent -- see rows_to_show().
+    return [item.label for item in items] + [m.label for m in metrics if m.parent is None]
+
+
+def child_rows(statement: str) -> dict[str, str]:
+    """{sub-row label: parent row label} for a statement (v1.26: Total
+    debt's breakdown)."""
+    return {m.label: m.parent for m in DERIVED_METRICS.get(statement, []) if m.parent}
+
+
+def display_labels(statement: str) -> dict[str, str]:
+    """{sub-row label: its short label} -- what the table shows, indented
+    under the parent, in place of the full "Total debt: ..." label."""
+    return {m.label: m.display or m.label for m in DERIVED_METRICS.get(statement, []) if m.parent}
+
+
+def rows_to_show(statement: str, labels, toggles: dict[str, bool]) -> list[str]:
+    """Which of `labels` (a statement table's index, in order) to show:
+    a field whose checkbox is on (fields default to on), and a sub-row
+    exactly when its parent is shown."""
+    children = child_rows(statement)
+    shown: list[str] = []
+    shown_set: set[str] = set()
+    for label in labels:
+        if label in children:
+            visible = children[label] in shown_set
+        else:
+            visible = toggles.get(label, True)
+        if visible:
+            shown.append(label)
+            shown_set.add(label)
+    return shown
+
+
+def missing_parts(statement: str, df: pd.DataFrame) -> set[tuple[str, str]]:
+    """(sub-row, column) cells where a part of a total is blank in that
+    period but reported in another period of the same table -- the cells
+    that make a total look smaller only because of missing data (e.g.
+    finance leases tagged only at fiscal year-end). Totals left blank
+    entirely aren't flagged; neither is a part the company never
+    reports (or only ever reports as zero), or one already inside another
+    line (see DEBT_NOTES_KEY)."""
+    notes = df.attrs.get(DEBT_NOTES_KEY, {})
+    flagged: set[tuple[str, str]] = set()
+    for child, parent in child_rows(statement).items():
+        if child not in df.index or parent not in df.index:
+            continue
+        row = df.loc[child]
+        if not (row.notna() & (row != 0)).any():
+            continue  # never reported, or only ever as zero (T's short-term borrowings)
+        for col in df.columns:
+            if pd.isnull(row[col]) and not pd.isnull(df.loc[parent, col]) and col not in notes.get(child, {}):
+                flagged.add((child, col))
+    return flagged
 
 
 def statement_categories(statement: str) -> dict[str, list[str]]:
@@ -1161,7 +1291,8 @@ def statement_categories(statement: str) -> dict[str, list[str]]:
     for item in STATEMENTS.get(statement, []):
         groups.setdefault(item.category, []).append(item.label)
     for metric in DERIVED_METRICS.get(statement, []):
-        groups.setdefault(metric.category, []).append(metric.label)
+        if metric.parent is None:  # sub-rows follow their parent, no checkbox
+            groups.setdefault(metric.category, []).append(metric.label)
     return groups
 
 
@@ -1493,6 +1624,19 @@ def build_statement(
 
     all_labels = [item.label for item in line_items] + [m.label for m in derived_metrics]
 
+    # Why a part of Total debt contributes nothing in a period although the
+    # company reported it ("included in ..."), for the table to show.
+    debt_notes: dict[str, dict[str, str]] = {}
+    if any(m.label == DEBT_PART_SHORT_TERM for m in derived_metrics):
+        for end in period_ends:
+            if row_data["Total debt"].get(end) is None:
+                continue
+            period_values = {label: values.get(end) for label, values in row_data.items()}
+            period_values[SOURCES_KEY] = {label: srcs[end] for label, srcs in row_sources.items() if end in srcs}
+            for label, (_, note) in debt_components(period_values).items():
+                if note:
+                    debt_notes.setdefault(label, {})[end] = note
+
     df = pd.DataFrame(
         {end: [row_data[label].get(end) for label in all_labels] for end in period_ends},
         index=all_labels,
@@ -1504,6 +1648,7 @@ def build_statement(
     df.attrs[SOURCES_KEY] = {
         end: {label: srcs[end] for label, srcs in row_sources.items() if end in srcs} for end in period_ends
     }
+    df.attrs[DEBT_NOTES_KEY] = debt_notes
 
     # A TTM (trailing-twelve-months) column, built directly from this
     # same row_data rather than a second SEC lookup. It only means
