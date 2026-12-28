@@ -21,6 +21,7 @@ financial-terminal/
 ├── beta.py               <- company beta: our regression on Yahoo Finance prices
 ├── excel_export.py       <- Valuation tab as an Excel workbook of live formulas
 ├── damodaran_industry.py <- Damodaran industry averages, bottom-up beta, comparison
+├── dcf.py               <- Damodaran FCFF valuation (the DCF tab)
 ├── damodaran_snapshot.py <- offline fallback copies of Damodaran's tables
 ├── config.py             <- reads your contact info from .env
 ├── tests/
