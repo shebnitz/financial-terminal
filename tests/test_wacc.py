@@ -263,8 +263,9 @@ def test_build_up_table_lists_every_step(fake_inputs):
     fake_inputs()
     table = valuation.build_wacc("fake").build_up()
     assert list(table.columns) == ["Section", "Item", "Value", "Format", "Source"]
-    assert table.iloc[-1]["Item"] == "WACC"
-    assert set(table["Section"]) == {"Cost of equity", "Cost of debt", "Capital structure", "WACC"}
+    assert table.iloc[-1]["Item"].startswith("EVA")
+    assert "WACC" in set(table["Item"])
+    assert set(table["Section"]) == {"Cost of equity", "Cost of debt", "Capital structure", "WACC", "Economic Value Added"}
     assert table.set_index("Item").loc["Synthetic rating", "Value"] == "A2/A"
 
 

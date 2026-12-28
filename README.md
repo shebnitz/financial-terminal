@@ -19,6 +19,7 @@ financial-terminal/
 ├── fred_data.py          <- risk-free rate + credit spreads from FRED (no key needed)
 ├── valuation.py          <- cost of debt, cost of equity, WACC (Valuation tab)
 ├── beta.py               <- company beta: our regression on Yahoo Finance prices
+├── excel_export.py       <- Valuation tab as an Excel workbook of live formulas
 ├── damodaran_snapshot.py <- offline fallback copies of Damodaran's tables
 ├── config.py             <- reads your contact info from .env
 ├── tests/
