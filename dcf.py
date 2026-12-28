@@ -284,7 +284,7 @@ def mature_cost_of_capital(rf: float, erp: float, pre_tax_kd: float, tax: float,
     return (1 - wd) * (rf + erp) + wd * pre_tax_kd * (1 - tax), wd
 
 
-def default_inputs(w, comp=None) -> DcfInputs:
+def default_inputs(w, comp=None, consensus=None) -> DcfInputs:
     """Prefill from a valuation.Wacc (`w`) and, when available, a
     damodaran_industry.IndustryComparison (`comp`). Defaults are
     deliberately plain -- no story is assumed; the owner supplies it:
@@ -341,6 +341,39 @@ def default_inputs(w, comp=None) -> DcfInputs:
     sources["target_operating_margin"] = "held at today's margin -- change it to tell a story"
     comparisons["operating_margin_next_year"] = comparisons["target_operating_margin"] = (
         margin, ind("operating_margin"), mkt("operating_margin"))
+    target_margin, convergence = margin, 5
+
+    # Analyst consensus (Tier 9d), when given, replaces the plain growth and
+    # target-margin defaults. Street EBIT is usually adjusted (non-GAAP), so
+    # the Street's margin is put on a GAAP basis by the FY0 gap between the
+    # Street's EBIT and SEC operating income.
+    if consensus is not None:
+        d = consensus.dcf_drivers()
+        label = f"{consensus.source}, {consensus.as_of}"
+        first = consensus.estimates[0]
+        if d["revenue_growth_next_year"] is not None:
+            g1 = d["revenue_growth_next_year"]
+            sources["revenue_growth_next_year"] = (
+                f"consensus Rev FY+1 / Rev FY0 - 1 ({label}; {first.analysts_revenue or '?'} analysts; "
+                f"measured from the last 10-K, FY0 = {consensus.fy0_end})")
+        if d["revenue_cagr_2_5"] is not None:
+            g25 = d["revenue_cagr_2_5"]
+            sources["revenue_cagr_2_5"] = (f"implied by the consensus {d['cagr_years']}-year revenue CAGR "
+                                           f"({d['revenue_cagr']:.2%}) after next year's growth ({label})")
+        m, year = d["target_operating_margin"], d["margin_year"]
+        if m is not None:
+            gap = consensus.street_vs_gaap()
+            if gap is not None and gap > -0.5:
+                target_margin = m / (1 + gap)
+                sources["target_operating_margin"] = (
+                    f"consensus EBIT FY+{year} / Rev FY+{year} = {m:.2%}, put on a GAAP basis "
+                    f"(Street FY0 EBIT is {gap:+.1%} vs SEC operating income) ({label})")
+            else:
+                target_margin = m
+                sources["target_operating_margin"] = (f"consensus EBIT FY+{year} / Rev FY+{year}, as reported by "
+                                                      f"the Street -- may be non-GAAP ({label})")
+            convergence = max(1, year)
+            sources["margin_convergence_year"] = f"the consensus horizon (FY+{year})"
 
     # Sales to capital defaults to the industry's (Damodaran's suggestion):
     # a company's book capital carries goodwill from past acquisitions and
@@ -408,8 +441,8 @@ def default_inputs(w, comp=None) -> DcfInputs:
         revenue_growth_next_year=g1,
         revenue_cagr_2_5=g25,
         operating_margin_next_year=margin,
-        target_operating_margin=margin,
-        margin_convergence_year=5,
+        target_operating_margin=target_margin,
+        margin_convergence_year=convergence,
         effective_tax_rate=eff,
         marginal_tax_rate=w.tax_rate,
         sales_to_capital_1_5=s2c,

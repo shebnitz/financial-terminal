@@ -21,6 +21,7 @@ import streamlit as st
 
 import beta as beta_mod
 import damodaran_industry
+import consensus
 import dcf
 import excel_export
 import fred_data
@@ -782,6 +783,82 @@ def _load_dcf_defaults(inputs: "dcf.DcfInputs") -> None:
         st.session_state[f"dcf_story_{g}"] = ""
 
 
+def _reload_dcf_defaults() -> None:
+    """Rebuild every DCF input from the loaded company, with or without the
+    analyst consensus (also the checkbox's on_change callback)."""
+    cons = st.session_state.get("dcf_consensus") if st.session_state.get("dcf_use_consensus") else None
+    _load_dcf_defaults(dcf.default_inputs(st.session_state.dcf_w, st.session_state.dcf_comp, cons))
+
+
+def _apply_manual_consensus() -> None:
+    w = st.session_state.dcf_w
+    revs = []
+    for k in range(1, 6):
+        v = st.session_state.get(f"dcf_manual_rev_{k}") or 0.0
+        revs.append(v * 1e6 if v > 0 else None)
+    ebit = st.session_state.get("dcf_manual_ebit") or 0.0
+    try:
+        st.session_state.dcf_consensus = consensus.manual_consensus(
+            w.ticker, revs, ebit_final=(ebit * 1e6 if ebit else None),
+            analysts=int(st.session_state.get("dcf_manual_analysts") or 0) or None,
+            source=st.session_state.get("dcf_manual_source") or "Manual entry")
+        st.session_state.dcf_consensus_error = None
+        st.session_state.dcf_use_consensus = True
+        _reload_dcf_defaults()
+    except (consensus.ConsensusError, sec_edgar.SecEdgarError) as e:
+        st.session_state.dcf_consensus_error = str(e)
+
+
+def _fmt_consensus_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    out = frame.copy().astype(object)
+    for col in ("Revenue", "Revenue low", "Revenue high", "EBIT"):
+        out[col] = [("" if v is None or pd.isnull(v) else f"{v / 1e6:,.0f}") for v in frame[col]]
+    for col in ("Growth", "Operating margin"):
+        out[col] = [("" if v is None or pd.isnull(v) else f"{v:.2%}") for v in frame[col]]
+    out["EPS"] = [("" if v is None or pd.isnull(v) else f"{v:.2f}") for v in frame["EPS"]]
+    out["Analysts (revenue)"] = [("" if v is None or pd.isnull(v) else f"{int(v)}")
+                                 for v in frame["Analysts (revenue)"]]
+    return out.rename(columns={"Revenue": "Revenue ($M)", "Revenue low": "Low ($M)",
+                               "Revenue high": "High ($M)", "EBIT": "EBIT ($M)"})
+
+
+def _consensus_panel() -> None:
+    w = st.session_state.dcf_w
+    cons = st.session_state.get("dcf_consensus")
+    st.markdown("#### Analyst consensus (financial drivers, not ratings)")
+    if cons is not None and cons.ticker == w.ticker:
+        st.caption(f"Source: {cons.source}, as of {cons.as_of}. FY0 = last 10-K (fiscal year ending "
+                   f"{cons.fy0_end}), from SEC EDGAR; estimates lined up by fiscal year end. $ millions.")
+        st.dataframe(_fmt_consensus_frame(cons.frame()), use_container_width=True, hide_index=True)
+        summ = cons.summary()
+        summ["Value"] = [("—" if v is None or pd.isnull(v) else f"{v:.2%}") for v in summ["Value"]]
+        summ["Analysts"] = [("" if v is None or pd.isnull(v) else f"{int(v)}") for v in summ["Analysts"]]
+        st.dataframe(summ, use_container_width=True, hide_index=True)
+        for note in cons.notes:
+            st.info(note)
+        st.checkbox("Use the consensus for growth and target margin (resets the inputs below)",
+                    key="dcf_use_consensus", on_change=_reload_dcf_defaults)
+        hist = consensus.history(w.ticker)
+        if len(hist) >= 2:
+            st.caption("Estimate revisions (one point per saved snapshot)")
+            st.line_chart(hist.set_index("date")[["revenue_cagr", "target_operating_margin"]])
+    elif st.session_state.get("dcf_consensus_error"):
+        st.warning(st.session_state.dcf_consensus_error)
+    with st.expander("Enter the consensus by hand (e.g. Koyfin)", expanded=cons is None):
+        st.caption("Revenue for each future fiscal year and EBIT for the last one, in $ millions. Leave later "
+                   "years at 0 if you only have a few. FY0 is the last 10-K, from SEC.")
+        cols = st.columns(5)
+        for k, col in enumerate(cols, start=1):
+            col.number_input(f"Revenue FY+{k} ($M)", min_value=0.0, step=1000.0, format="%.0f",
+                             key=f"dcf_manual_rev_{k}")
+        cols = st.columns(3)
+        cols[0].number_input("EBIT, last year entered ($M)", min_value=0.0, step=100.0, format="%.0f",
+                             key="dcf_manual_ebit")
+        cols[1].number_input("Number of analysts", min_value=0, step=1, key="dcf_manual_analysts")
+        cols[2].text_input("Source", value="Koyfin (manual entry)", key="dcf_manual_source")
+        st.button("Use these numbers", key="dcf_manual_apply", on_click=_apply_manual_consensus)
+
+
 def _fmt_dcf_cell(row: str, v) -> str:
     if v is None or pd.isnull(v):
         return ""
@@ -824,9 +901,19 @@ with tab_dcf:
                                 dcf_ticker, industry=w.industry, wacc=w, industry_source=w.industry_source)
                         except damodaran_industry.IndustryDataError:
                             comp = None
-                _load_dcf_defaults(dcf.default_inputs(w, comp))
+                st.session_state.dcf_w, st.session_state.dcf_comp = w, comp
+                st.session_state.dcf_consensus, st.session_state.dcf_consensus_error = None, None
+                try:
+                    st.session_state.dcf_consensus = consensus.fmp_consensus(dcf_ticker)
+                except (consensus.ConsensusError, sec_edgar.SecEdgarError) as e:
+                    st.session_state.dcf_consensus_error = str(e)
+                st.session_state.dcf_use_consensus = st.session_state.dcf_consensus is not None
+                _reload_dcf_defaults()
             except (valuation.ValuationError, sec_edgar.SecEdgarError, fred_data.FredError, dcf.DcfError) as e:
                 st.error(str(e))
+
+    if st.session_state.get("dcf_base") is not None and st.session_state.get("dcf_w") is not None:
+        _consensus_panel()
 
     base = st.session_state.get("dcf_base")
     if base is not None:
@@ -919,7 +1006,8 @@ with tab_dcf:
             dl = st.columns(2)
             dl[0].download_button(
                 label="Export DCF to Excel (live formulas)",
-                data=excel_export.build_dcf_workbook(res),
+                data=excel_export.build_dcf_workbook(
+                    res, st.session_state.get("dcf_consensus") if st.session_state.get("dcf_use_consensus") else None),
                 file_name=f"dcf_{base.ticker}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 type="primary",
