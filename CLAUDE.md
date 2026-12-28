@@ -9,7 +9,7 @@ and keep *this* file updated with every future change, the same discipline the o
 followed.
 
 Last synced from the Claude Docs charter (`520a4d43-dd8d-4fb6-a0fb-3c3b090418e4`) at **v1.15
-(2026-12-20)**; maintained directly in this file since then (current: **v1.19.1, 2026-12-27**). If you change scope, ship a tier, fix a bug, or make a decision worth
+(2026-12-20)**; maintained directly in this file since then (current: **v1.20, 2026-12-27**). If you change scope, ship a tier, fix a bug, or make a decision worth
 remembering, update this file in the same commit/session — don't let it drift the way a
 second source of truth always eventually does.
 
@@ -64,7 +64,7 @@ being deleted; see Section 9 for the recommendation on what happens to it.
 **Status as of this charter:** the first working slice is built and running — `sec_edgar.py`
 looks up any ticker's CIK, fetches its XBRL company facts, and builds a table for one of the
 three statements; `app.py` is the Streamlit GUI on top of it (ticker box, statement picker,
-CSV export); an offline test suite (3 tests, at charter-creation time — now 202) verifies the
+CSV export); an offline test suite (3 tests, at charter-creation time — now 229) verifies the
 trickier parsing logic without touching the network. The owner has it running end-to-end and is
 partway through setting up Git/GitHub.
 
@@ -409,7 +409,7 @@ checklist checkmarks plus the version-history entries in 1.12.
   1.11, Long-Term Vision, for the fuller version of this.)*
 
 **Tier 6 — Valuation Engine (Cost of Debt / Cost of Equity / WACC)** *(core shipped — 6a
-v1.16, 6b v1.17, 6c v1.18, 6d v1.19; stretch items deferred)*
+v1.16, 6b v1.17, 6c v1.18, 6d v1.19, 6e v1.20; stretch items deferred)*
 Bumped ahead of the remaining Tier 5 stretch items per the owner's priority call (v1.8,
 2026-10-23); v1.9 added the Total-debt expansion. Builds toward the comps-style valuation
 workbook the owner keeps by hand, from free data only. Approved plan (2026-12-27), one PR each:
@@ -454,6 +454,18 @@ workbook the owner keeps by hand, from free data only. Approved plan (2026-12-27
   `damodaran_snapshot.py` as fallback; the country picker never hits the network to render.
   The tab shows Ke / Kd / after-tax Kd / WACC, a sourced build-up table, the credit spread
   sensitivity matrix, warnings (e.g. a beta so low that Ke ≈ Kd), and a CSV export.
+- [x] **6e — Company-specific beta (v1.20):** `beta.py`, approved by the owner 2026-12-27 (he
+  prefers a company-specific beta over industry betas). Our own OLS regression of the stock's
+  returns on the S&P 500 Total Return index (`^SP500TR`; `^GSPC` fallback), from Yahoo
+  Finance's free chart endpoint (adjusted close, 10 years of daily prices per request, 12-hour
+  disk cache; Yahoo 429s requests' default User-Agent, so a generic browser-style one is sent).
+  Window (1/2/3/5Y) and frequency (daily/weekly/monthly) are selectable; default **5Y monthly**
+  (the convention behind Yahoo/Finviz betas — our raw numbers match Finviz within ~0.07).
+  The cost of equity uses the **Blume-adjusted** beta (0.67 × raw + 0.33, Bloomberg's "Adj
+  Beta") by default; raw, Finviz, or a typed-in beta are the alternatives. Every estimate
+  carries R², standard error, a 95% range and n; a low R² (< 0.10) raises a warning. If Yahoo
+  fails, Finviz's beta is used with a note. The tab shows all betas side by side, marking the
+  one used.
 - [ ] Stretch, deferred — per-tranche coupon/maturity via `FilingSummary.xml` + rendered
   Financial Report tables (individual notes share dimensional tags the companyfacts API
   doesn't expose); off-balance-sheet purchase/capacity commitments.
@@ -734,6 +746,15 @@ decision gets made:
   KO and T both show β 0.23, giving T a Ke (6.08%) barely above its pre-tax Kd (5.82%) — the
   result now warns when that happens, and the tab has a beta override. 21 new offline tests
   (`tests/test_wacc.py`, including AppTest runs of the tab); 202 passing.
+- **v1.20** (2026-12-27) — ships **Tier 6e**, our own company-specific beta (`beta.py`; details
+  under Tier 6 in 1.7) — the owner's choice over industry betas, after confirming KO and T read
+  low on every site he checks. Finding: they all agree because the raw regression really is
+  low — and barely meaningful (KO 5Y monthly raw 0.26, R² 0.06, 95% range 0.01–0.52; T 0.25,
+  R² 0.02). Default Blume-adjusted 5Y monthly. Live effect on Ke / WACC: KO 6.08% → 7.36% /
+  5.90% → 7.06% (β 0.51); T 6.08% → 7.32% / 5.21% → 5.82% (β 0.50); MSFT 9.82% / 9.62% (β 1.04);
+  NVDA 16.06% → 13.72% / 15.94% → 13.62% (β 1.88); ORCL 13.52% → 12.18% / 10.67% → 9.74%
+  (β 1.55). New allowed host in the cloud environment: `query1.finance.yahoo.com`. 27 new
+  offline tests (`tests/test_beta.py`); 229 passing.
 - **v1.19.1** (2026-12-27) — the desktop launcher now pulls the latest `main` and installs any
   new requirements before starting the app, so a merged PR is one double-click away from being
   tested. No app code changed.
@@ -742,7 +763,7 @@ decision gets made:
 
 ## 2. Current State: What's Built
 
-As of 2026-12-27 (v1.19), in this repo:
+As of 2026-12-27 (v1.20), in this repo:
 
 - **`sec_edgar.py`** (77,598 bytes) — the data layer. `STATEMENTS` tag map covering all three
   statements per Section 1.3 above, `build_statement()` with the first-tag-wins fallback
@@ -760,6 +781,8 @@ As of 2026-12-27 (v1.19), in this repo:
 - **`valuation.py`** (v1.18/v1.19) — Cost of Debt (synthetic rating, Kd build-up, Market Value
   of Debt from the SEC maturity schedule, capitalized operating leases), Cost of Equity and
   WACC. No Streamlit imports; `python valuation.py MSFT` prints the build-up.
+- **`beta.py`** (v1.20) — our own regression beta from Yahoo Finance prices (raw, Blume-adjusted,
+  R², standard error). No Streamlit imports; `python beta.py KO T` prints estimates.
 - **`damodaran_snapshot.py`** (v1.19) — built-in fallback copies of Damodaran's implied ERP and
   country risk table, used only when his site can't be reached.
 - **`config.py`** (1,409 bytes) — reads SEC contact info from `.env`.
@@ -767,7 +790,7 @@ As of 2026-12-27 (v1.19), in this repo:
   Tag Coverage work, not a numbered Tier) for checking whether a given ticker's real SEC filing
   data actually populates every field the app expects, surfacing gaps before the owner finds them
   by hand.
-- **`tests/`** — 202 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_app.py`,
+- **`tests/`** — 229 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_beta.py`, `test_app.py`,
   `test_app_comparables.py`, `test_comparables.py`, `test_concurrent_comparables.py`,
   `test_coverage_check.py`, `test_dollar_units.py`, `test_error_handling.py`,
   `test_growth_chart.py`, `test_period_type.py`, `test_trend_chart.py`, `test_ttm_column.py`.
@@ -804,10 +827,10 @@ against the live repo on 2026-12-26).
 
 In priority order (re-confirmed by the owner 2026-12-27):
 
-1. **Next tier — the owner's call.** Tier 6's core (6a–6d) shipped through v1.19. Candidates:
-   a better beta (Damodaran's industry/bottom-up betas, which he publishes free — Finviz's raw
-   regression beta is the weakest Valuation input); the Tier 6 stretch items (per-tranche
-   coupons, purchase commitments); or the items below.
+1. **Next tier — the owner's call.** Tier 6 (6a–6e) shipped through v1.20. Candidates: the
+   Tier 6 stretch items (per-tranche coupons, purchase commitments); Damodaran's industry
+   betas as an extra comparison row (the owner prefers company-specific betas, so not as the
+   default); or the items below.
 2. **Frontend-stack decision (Section 1.11, open question 1)** — decide before item 4's
    multipage restructure. Not blocking Tier 6, which is mostly data layer.
 3. **The shared Quarterly/TTM period-mode toggle** for Comparables Analysis (Section 1.5/Tier 3
@@ -848,9 +871,11 @@ Keep this section honest and current — it's the "don't assume, check here firs
   isn't used (his page lists large non-financial and financial firms). (5) Plan B's assumed
   5-year maturity is a placeholder, not researched. (6) Operating lease adjustments to EBIT
   (adding back lease expense, Damodaran-style) aren't applied to coverage.
-- **Cost of Equity / WACC (v1.19) limitations:** (1) β is Finviz's raw regression beta, noisy
-  for low-volatility names (KO, T: 0.23) and high-volatility ones (NVDA 2.39); override it in the
-  tab or adopt industry betas next. (2) ERP is Damodaran's headline implied ERP only; his
+- **Cost of Equity / WACC (v1.19) limitations:** (1) Superseded by v1.20's own regression beta
+  — but beta stays the least certain input: low-correlation names (KO, T) have R² well under
+  0.10, so even the Blume-adjusted value is a judgement call (the tab says so). The regression
+  uses Yahoo's unofficial price endpoint, has no thin-trading corrections (e.g. Dimson lags),
+  and measures every company against the S&P 500, foreign listings included. (2) ERP is Damodaran's headline implied ERP only; his
   alternative estimates (cash yield, normalized earnings…) aren't offered. (3) Country risk is
   a single country of operations, not a revenue-weighted mix. (4) His `ctryprem.html` page
   showed "Last updated: January 5, 2026" even though his home page mentions a July 1, 2026
@@ -867,8 +892,8 @@ Keep this section honest and current — it's the "don't assume, check here firs
 - **Sandbox/tooling note, not a code gap:** Claude Code cloud sessions for this repo run in a
   personal environment named `financial-terminal` whose network allowlist includes
   `data.sec.gov`, `www.sec.gov`, `fred.stlouisfed.org`, `api.stlouisfed.org` (unused so far),
-  `pages.stern.nyu.edu` (Damodaran, v1.18) and `finviz.com`, so live SEC, FRED and Damodaran
-  checks work there. Any other host must be added to that environment first. Cloud sessions must not send the owner's real name/email to SEC — use a
+  `pages.stern.nyu.edu` (Damodaran, v1.18), `query1.finance.yahoo.com` (prices for beta, v1.20)
+  and `finviz.com`, so live SEC, FRED, Damodaran and Yahoo checks work there. Any other host must be added to that environment first. Cloud sessions must not send the owner's real name/email to SEC — use a
   generic contact string in the User-Agent for ad-hoc checks.
 
 ---
@@ -884,8 +909,8 @@ Replaces Section 1.10 items 3 and 5 for Claude Code work; everything else in 1.1
    opens a PR — without stopping for step-by-step approval.
 3. **The owner merges every PR.** Claude never pushes to or merges into `main`. Each merged PR is
    the owner's checkpoint.
-4. **Every new function gets an offline test before "done."** The suite only grows (202 at
-   v1.19).
+4. **Every new function gets an offline test before "done."** The suite only grows (229 at
+   v1.20).
 5. **PR summaries instead of teaching guides.** Each PR states what changed, why, the visible
    effect on numbers, and what live-data checks ran. A narrated `TIERx_GUIDE.md` only when the
    owner asks for one.
@@ -946,6 +971,7 @@ Financial Terminal/
 ├── sec_edgar.py                  <- the data layer (no Streamlit imports)
 ├── fred_data.py                  <- FRED rates/spreads for the Valuation Engine (v1.17)
 ├── valuation.py                  <- Cost of Debt (v1.18), Cost of Equity + WACC (v1.19)
+├── beta.py                       <- our own regression beta from Yahoo prices (v1.20)
 ├── damodaran_snapshot.py         <- fallback copies of Damodaran's ERP / country tables (v1.19)
 ├── coverage_check.py             <- tag-coverage diagnostic tool
 ├── app.py                         <- the Streamlit GUI
@@ -965,7 +991,8 @@ Financial Terminal/
     ├── test_total_debt.py
     ├── test_fred_data.py
     ├── test_valuation.py
-    └── test_wacc.py
+    ├── test_wacc.py
+    └── test_beta.py
 ```
 
 (Also present, not part of the app itself: `Financial Terminal Project Charter & Framework

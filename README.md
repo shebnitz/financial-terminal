@@ -18,6 +18,7 @@ financial-terminal/
 ├── sec_edgar.py         <- the data layer: talks to SEC, builds tables
 ├── fred_data.py          <- risk-free rate + credit spreads from FRED (no key needed)
 ├── valuation.py          <- cost of debt, cost of equity, WACC (Valuation tab)
+├── beta.py               <- company beta: our regression on Yahoo Finance prices
 ├── damodaran_snapshot.py <- offline fallback copies of Damodaran's tables
 ├── config.py             <- reads your contact info from .env
 ├── tests/

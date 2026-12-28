@@ -28,6 +28,10 @@ What it computes, for one company:
    company's operating lease payment schedule (SEC's
    LesseeOperatingLeaseLiabilityPaymentsDue* tags) at the Cost of Debt,
    shown next to the lease liability the company itself reports.
+5. **Cost of Equity and WACC** (6d) -- CAPM with Damodaran's implied ERP
+   and country risk premium. Beta (6e) is our own regression of the
+   stock on the S&P 500 Total Return index (beta.py), Blume-adjusted by
+   default; raw, Finviz's, or a typed-in beta are alternatives.
 
 Units: rates and spreads are decimals (0.0502 = 5.02%); dollar figures
 are plain dollars, as SEC reports them.
@@ -47,6 +51,7 @@ from dataclasses import dataclass, field
 import pandas as pd
 import requests
 
+import beta as beta_mod
 import config
 import damodaran_snapshot
 import fred_data
@@ -840,7 +845,10 @@ class Wacc:
     risk_free: float
     risk_free_as_of: str
     beta: float
-    beta_source: str  # "Finviz" or "override"
+    beta_source: str  # human-readable: which beta fed Ke, and how it was estimated
+    beta_choice: str  # "adjusted", "raw", "finviz" or "override"
+    beta_estimate: beta_mod.BetaEstimate | None  # our regression, when it ran
+    finviz_beta: float | None  # kept for comparison whichever beta is used
     erp: float
     erp_as_of: str
     erp_source: str
@@ -902,21 +910,53 @@ class Wacc:
         ]
         return pd.DataFrame(rows, columns=["Section", "Item", "Value", "Format", "Source"])
 
+    def beta_comparison(self) -> pd.DataFrame:
+        """Every beta available for this company side by side, marking the
+        one that fed the cost of equity. Columns: Beta, Value, Detail, Used."""
+        rows = []
+        b = self.beta_estimate
+        if b is not None:
+            lo, hi = b.ci95
+            stats = f"R² {b.r_squared:.2f}, 95% range {lo:.2f} to {hi:.2f}, n={b.observations}"
+            rows.append((f"Regression, Blume-adjusted ({b.window_label})", b.adjusted_beta,
+                         f"0.67 x raw + 0.33; {stats}", self.beta_choice == "adjusted"))
+            rows.append((f"Regression, raw ({b.window_label})", b.raw_beta,
+                         f"vs {b.index_label}, {b.start} to {b.end}; {stats}", self.beta_choice == "raw"))
+        if self.finviz_beta is not None:
+            rows.append(("Finviz", self.finviz_beta, "Finviz's published beta (method undisclosed)",
+                         self.beta_choice == "finviz"))
+        if self.beta_choice == "override":
+            rows.append(("Your override", self.beta, "entered in the Valuation tab", True))
+        return pd.DataFrame(rows, columns=["Beta", "Value", "Detail", "Used"])
+
 
 def build_wacc(
     ticker: str,
     country: str = DEFAULT_COUNTRY,
     beta: float | None = None,
     tax_rate: float | None = None,
+    beta_choice: str = "adjusted",
+    beta_years: float = beta_mod.DEFAULT_YEARS,
+    beta_frequency: str = beta_mod.DEFAULT_FREQUENCY,
     spread_source: str = "oas",
     include_operating_leases: bool = True,
     firm_type: str = "nonfinancial",
     assumed_maturity_years: float = DEFAULT_ASSUMED_MATURITY_YEARS,
 ) -> Wacc:
-    """Cost of Equity, Cost of Debt and WACC for one ticker. `beta` and
-    `tax_rate` override Finviz's beta and the country's marginal tax rate
-    from Damodaran's table; `country` sets the country risk premium (for
-    equity) and default spread (for debt), both relative to the US."""
+    """Cost of Equity, Cost of Debt and WACC for one ticker.
+
+    Beta: `beta_choice` picks which beta feeds the cost of equity --
+    "adjusted" (our regression, Blume-adjusted; the default), "raw" (our
+    regression as estimated) or "finviz". The regression runs over
+    `beta_years` of `beta_frequency` returns against the S&P 500 Total
+    Return index (beta.py). A number passed as `beta` overrides all of them.
+    If the regression can't run, Finviz's beta is used, with a note.
+
+    `tax_rate` overrides the country's marginal rate from Damodaran's table;
+    `country` sets the country risk premium (for equity) and default spread
+    (for debt), both relative to the US."""
+    if beta_choice not in ("adjusted", "raw", "finviz"):
+        raise ValuationError(f"Unknown beta choice '{beta_choice}' (use adjusted, raw or finviz).")
     ticker = ticker.strip().upper()
     notes: list[str] = []
 
@@ -932,13 +972,33 @@ def build_wacc(
     market_cap = market.get("Market Cap")
     if not market_cap:
         raise ValuationError(f"{ticker}: Finviz has no market cap, so equity can't be valued.")
-    if beta is None:
-        beta = market.get("Beta")
-        if beta is None:
-            raise ValuationError(f"{ticker}: Finviz has no beta; enter one as an override.")
-        beta_source = "Finviz (regression beta)"
+    finviz_beta = market.get("Beta")
+    estimate = None
+    try:
+        estimate = beta_mod.estimate_beta(ticker, beta_years, beta_frequency)
+    except beta_mod.BetaError as e:
+        if beta is None and beta_choice != "finviz":
+            notes.append(f"Couldn't estimate a regression beta ({e}); used Finviz's beta instead.")
+    if beta is not None:
+        choice, beta_source = "override", "your override"
+    elif beta_choice != "finviz" and estimate is not None:
+        choice = beta_choice
+        beta = estimate.adjusted_beta if choice == "adjusted" else estimate.raw_beta
+        beta_source = (
+            f"Regression vs {estimate.index_label}, {estimate.window_label}"
+            + (f", Blume-adjusted (raw {estimate.raw_beta:.2f})" if choice == "adjusted" else ", raw")
+            + f"; R² {estimate.r_squared:.2f}, n={estimate.observations} (Yahoo Finance prices)"
+        )
     else:
-        beta_source = "override"
+        if finviz_beta is None:
+            raise ValuationError(f"{ticker}: no beta available (no regression, no Finviz beta); enter one as an override.")
+        choice, beta, beta_source = "finviz", finviz_beta, "Finviz"
+    if estimate is not None and estimate.is_weak and choice in ("adjusted", "raw"):
+        lo, hi = estimate.ci95
+        notes.append(
+            f"The regression explains little of {ticker}'s returns (R² {estimate.r_squared:.2f}); its raw beta "
+            f"could plausibly be anywhere from {lo:.2f} to {hi:.2f}. Treat beta as a judgement call here."
+        )
 
     debt = build_cost_of_debt(
         ticker,
@@ -957,7 +1017,7 @@ def build_wacc(
         notes.append(
             f"Cost of equity ({ke:.2%}) is barely above, or below, the pre-tax cost of debt "
             f"({debt.pre_tax_cost_of_debt:.2%}) -- equity should cost more than debt, so the "
-            f"beta ({beta:.2f}) is probably too low; consider an override (e.g. an industry beta)."
+            f"beta ({beta:.2f}) is probably too low; consider the Blume-adjusted beta or your own."
         )
 
     if tax_rate is None:
@@ -984,6 +1044,9 @@ def build_wacc(
         risk_free_as_of=debt.risk_free_as_of,
         beta=beta,
         beta_source=beta_source,
+        beta_choice=choice,
+        beta_estimate=estimate,
+        finviz_beta=finviz_beta,
         erp=erp.erp,
         erp_as_of=erp.as_of,
         erp_source=erp.source,
@@ -1045,6 +1108,7 @@ if __name__ == "__main__":
             continue
         print(f"  Ke = {w.risk_free:.2%} + {w.beta:.2f} x ({w.erp:.2%} + {w.country_risk_premium:.2%}) = "
               f"{w.cost_of_equity:.2%}   (ERP as of {w.erp_as_of}, {w.erp_source})")
+        print(f"  beta: {w.beta_source}" + (f"; Finviz {w.finviz_beta:.2f}" if w.finviz_beta is not None else ""))
         print(f"  WACC = {w.equity_weight:.1%} x {w.cost_of_equity:.2%} + {w.debt_weight:.1%} x "
               f"{w.debt.pre_tax_cost_of_debt:.2%} x (1 - {w.tax_rate:.0%}) = {w.wacc:.2%}   "
               f"(E {_fmt_b(w.market_value_of_equity)}, D {_fmt_b(w.market_value_of_debt)})")
