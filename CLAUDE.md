@@ -9,7 +9,7 @@ and keep *this* file updated with every future change, the same discipline the o
 followed.
 
 Last synced from the Claude Docs charter (`520a4d43-dd8d-4fb6-a0fb-3c3b090418e4`) at **v1.15
-(2026-12-20)**; maintained directly in this file since then (current: **v1.22, 2026-12-28**). If you change scope, ship a tier, fix a bug, or make a decision worth
+(2026-12-20)**; maintained directly in this file since then (current: **v1.23, 2026-12-28**). If you change scope, ship a tier, fix a bug, or make a decision worth
 remembering, update this file in the same commit/session — don't let it drift the way a
 second source of truth always eventually does.
 
@@ -64,7 +64,7 @@ being deleted; see Section 9 for the recommendation on what happens to it.
 **Status as of this charter:** the first working slice is built and running — `sec_edgar.py`
 looks up any ticker's CIK, fetches its XBRL company facts, and builds a table for one of the
 three statements; `app.py` is the Streamlit GUI on top of it (ticker box, statement picker,
-CSV export); an offline test suite (3 tests, at charter-creation time — now 265) verifies the
+CSV export); an offline test suite (3 tests, at charter-creation time — now 284) verifies the
 trickier parsing logic without touching the network. The owner has it running end-to-end and is
 partway through setting up Git/GitHub.
 
@@ -807,6 +807,36 @@ decision gets made:
   `PaymentsToAcquireProductiveAssets`. New dependency `xlrd` (reads his .xls). 26 new offline
   tests (`tests/test_damodaran_industry.py`, incl. AppTest runs and a LibreOffice
   recalculation); 265 passing.
+- **v1.23** (2026-12-28) — **Tier 9c, the DCF tab** (`dcf.py`): a replica of Damodaran's FCFF
+  model (his "fcffsimpleginzu"). Base year = SEC TTM revenue and EBIT; ten years of revenue growth
+  (year 1, a CAGR for years 2–5, then a linear step down to stable growth), operating margin
+  converging linearly to a target by a chosen year, tax moving from effective to marginal over
+  years 6–10, reinvestment = Δrevenue ÷ sales-to-capital (one ratio for years 1–5, another for
+  6–10), cost of capital moving from the Valuation tab's WACC to a mature rate over years 6–10;
+  terminal year with reinvestment = g ÷ RONIC × NOPAT; probability of failure with distress
+  proceeds; bridge: − debt (the WACC's market value, incl. leases) − minority interests
+  (`MinorityInterest`) + cash and short-term investments + non-operating assets − options, ÷
+  shares (SEC cover-page `dei:EntityCommonStockSharesOutstanding` when current, else diluted
+  weighted average). **Defaults are deliberately plain, not a story:** growth = the company's
+  5-year revenue CAGR for year 1, halfway to stable growth for years 2–5; margin held at today's;
+  sales-to-capital = the industry's (a company's book capital carries goodwill); stable growth =
+  rf; mature cost of capital = beta-1 equity (rf + ERP) at the whole market's debt weight
+  (Damodaran Total Market D/(D+E)) and the company's after-tax Kd; RONIC = that rate (no excess
+  returns forever). Damodaran's industry "expected growth" averages were tried as the growth
+  default and rejected — they're extreme for some industries (Telecom. Services 55% next year) —
+  so they're shown as comparisons only; 9d's company consensus is the intended better default.
+  Every driver sits beside Company today / Industry / Total market and its source, with a story
+  box per driver group (exported to Excel). Excel export: the whole model as live formulas —
+  named inputs (`g_1`, `Margin_target`, `S2C_1_5`, `WACC_stable`, `RONIC`…), the year table
+  built from `IF` formulas, terminal value, and the bridge. Also fixes text that starts with "="
+  (e.g. a source note) being written to Excel as a broken formula. Live check (defaults, value
+  per share vs price): MSFT $348 vs $467; GOOGL $221 vs $293; KO $47 vs $94; T $13 vs $24; ORCL
+  $68 vs $120; IBM $114 vs $285; AAPL $136 vs $346; NVDA $557 vs $142 (its 67% trailing CAGR
+  carried forward — a default, not a forecast). That plain defaults sit below market prices for
+  most names is expected: no margin expansion, no excess returns after year 10. All eight
+  workbooks recalculated in LibreOffice reproduce the app's value per share exactly, with no
+  formula errors. 19 new offline tests (`tests/test_dcf.py`, incl. AppTest runs, a LibreOffice
+  recalculation and a perpetuity check of the engine); 284 passing.
 - **v1.19.1** (2026-12-27) — the desktop launcher now pulls the latest `main` and installs any
   new requirements before starting the app, so a merged PR is one double-click away from being
   tested. No app code changed.
@@ -815,7 +845,7 @@ decision gets made:
 
 ## 2. Current State: What's Built
 
-As of 2026-12-28 (v1.22), in this repo:
+As of 2026-12-28 (v1.23), in this repo:
 
 - **`sec_edgar.py`** (77,598 bytes) — the data layer. `STATEMENTS` tag map covering all three
   statements per Section 1.3 above, `build_statement()` with the first-tag-wins fallback
@@ -825,7 +855,7 @@ As of 2026-12-28 (v1.22), in this repo:
   (`get_market_data()`, `_company_period_is_annual_only()`, `build_comparables_table()`,
   `comparables_field_formats()`, concurrent fetching bounded by `MAX_COMPARABLES_WORKERS`).
 - **`app.py`** — the Streamlit GUI: `st.tabs(["Single Company", "Comparables
-  Analysis", "Valuation"])` (Valuation added v1.19), grouped sidebar checkboxes + preset selectbox, Period type radio, Dollar units
+  Analysis", "Valuation", "DCF"])` (Valuation added v1.19, DCF v1.23), grouped sidebar checkboxes + preset selectbox, Period type radio, Dollar units
   radio, Trend chart with the Value/Growth % toggle, CSV export on both tabs.
 - **`fred_data.py`** (v1.17) — the FRED data layer for the Valuation Engine: risk-free rate
   and rating-bucket credit spreads, keyless, cached, no Streamlit imports. `python fred_data.py`
@@ -840,6 +870,9 @@ As of 2026-12-28 (v1.22), in this repo:
 - **`damodaran_industry.py`** (v1.22) — Damodaran's US industry averages, ticker → industry
   mapping, bottom-up beta, and the Company vs Industry comparison. No Streamlit imports;
   `python damodaran_industry.py MSFT` prints the comparison.
+- **`dcf.py`** (v1.23) — Damodaran's FCFF valuation: prefilled inputs (`default_inputs`), the
+  ten-year model (`run_dcf`), the bridge to value per share. No Streamlit imports;
+  `python dcf.py MSFT` prints a valuation. Its Excel export is `excel_export.build_dcf_workbook`.
 - **`damodaran_snapshot.py`** (v1.19) — built-in fallback copies of Damodaran's implied ERP,
   country risk table and (v1.22) industry averages, used only when his site can't be reached.
 - **`config.py`** (1,409 bytes) — reads SEC contact info from `.env`.
@@ -847,7 +880,7 @@ As of 2026-12-28 (v1.22), in this repo:
   Tag Coverage work, not a numbered Tier) for checking whether a given ticker's real SEC filing
   data actually populates every field the app expects, surfacing gaps before the owner finds them
   by hand.
-- **`tests/`** — 265 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_beta.py`, `test_excel_export.py`, `test_damodaran_industry.py`, `test_app.py`,
+- **`tests/`** — 284 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_beta.py`, `test_excel_export.py`, `test_damodaran_industry.py`, `test_dcf.py`, `test_app.py`,
   `test_app_comparables.py`, `test_comparables.py`, `test_concurrent_comparables.py`,
   `test_coverage_check.py`, `test_dollar_units.py`, `test_error_handling.py`,
   `test_growth_chart.py`, `test_period_type.py`, `test_trend_chart.py`, `test_ttm_column.py`.
@@ -888,7 +921,7 @@ In priority order (re-confirmed by the owner 2026-12-27):
    - [x] **9a — Show your work (v1.21):** principle 5, EVA, live-formula Excel export.
    - [x] **9b — Damodaran industry data (v1.22):** industry comparison table, bottom-up beta
      (shown, selectable, not the default), Industry sheet in the Excel export.
-   - [ ] **9c — DCF tab:** a replica of Damodaran's FCFF valuation model (his "Base year and
+   - [x] **9c — DCF tab (v1.23):** a replica of Damodaran's FCFF valuation model (his "Base year and
      comparison / growth / profitability / growth-efficiency / risk story" layout): base year
      from SEC TTM, 10-year revenue / margin / reinvestment (Δrevenue ÷ sales-to-capital) path,
      cost of capital from Tier 6 gliding to a mature rate in years 6–10, terminal value with
@@ -966,6 +999,15 @@ Keep this section honest and current — it's the "don't assume, check here firs
   (GOOGL and META are "Software (Entertainment)", AMZN "Retail (General)") — the picker
   overrides it. (7) The bottom-up beta relevers his cash-corrected unlevered beta without
   re-adding the company's own cash.
+- **DCF (v1.23) simplifications:** (1) No R&D capitalization or operating-lease adjustment to
+  EBIT (Damodaran's ginzu offers both) — the base EBIT is reported GAAP operating income, while
+  the debt deducted includes capitalized operating leases when that toggle is on. (2) No NOL
+  carry-forward input. (3) Options default to 0 — the owner enters a value (Damodaran values
+  employee options with Black-Scholes; not built). (4) Non-operating assets default to 0
+  (cross-holdings aren't tagged consistently). (5) Default growth is the trailing 5-year CAGR,
+  which overstates for hyper-growth names (NVDA) — 9d's consensus should replace it. (6) Distress
+  proceeds are a % of the going-concern value, not of book capital. (7) Story boxes aren't saved
+  between sessions (they go into the Excel export only).
 - **No free source for genuine single-name daily CDS exists.** (Answered as a direct factual
   question this session, not a code gap, but worth keeping here since it'll likely come up
   again if credit-risk features get built.) Proprietary vendors (S&P Global/former IHS Markit,
@@ -995,8 +1037,8 @@ Replaces Section 1.10 items 3 and 5 for Claude Code work; everything else in 1.1
    opens a PR — without stopping for step-by-step approval.
 3. **The owner merges every PR.** Claude never pushes to or merges into `main`. Each merged PR is
    the owner's checkpoint.
-4. **Every new function gets an offline test before "done."** The suite only grows (265 at
-   v1.22).
+4. **Every new function gets an offline test before "done."** The suite only grows (284 at
+   v1.23).
 5. **PR summaries instead of teaching guides.** Each PR states what changed, why, the visible
    effect on numbers, and what live-data checks ran. A narrated `TIERx_GUIDE.md` only when the
    owner asks for one.
@@ -1060,6 +1102,7 @@ Financial Terminal/
 ├── beta.py                       <- our own regression beta from Yahoo prices (v1.20)
 ├── excel_export.py               <- live-formula Excel export of the Valuation tab (v1.21)
 ├── damodaran_industry.py         <- Damodaran industry averages + bottom-up beta (v1.22)
+├── dcf.py                        <- Damodaran FCFF valuation, the DCF tab's engine (v1.23)
 ├── damodaran_snapshot.py         <- fallback copies of Damodaran's ERP / country / industry tables
 ├── coverage_check.py             <- tag-coverage diagnostic tool
 ├── app.py                         <- the Streamlit GUI
@@ -1082,7 +1125,8 @@ Financial Terminal/
     ├── test_wacc.py
     ├── test_beta.py
     ├── test_excel_export.py
-    └── test_damodaran_industry.py
+    ├── test_damodaran_industry.py
+    └── test_dcf.py
 ```
 
 (Also present, not part of the app itself: `Financial Terminal Project Charter & Framework

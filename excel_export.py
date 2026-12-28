@@ -56,6 +56,15 @@ SECTION_FONT = Font(bold=True)
 INPUT_FONT = Font(color="0000FF")  # banker's convention: blue = hard-coded input, black = formula
 
 
+def _text(ws, row: int, col: int, value):
+    """Write a cell as literal text, even if it starts with '=' (a note like
+    '= risk-free rate' must not become a broken formula)."""
+    c = ws.cell(row=row, column=col, value=value)
+    if isinstance(value, str) and value.startswith("="):
+        c.data_type = "s"
+    return c
+
+
 def _m(v: float | None) -> float | None:
     return None if v is None else v / MILLION
 
@@ -97,7 +106,7 @@ def _write_value_row(sh: _Sheet, section: str, item: str, value, fmt: str | None
     if is_input:
         c.font = INPUT_FONT
     ws.cell(row=r, column=4, value=formula_text)
-    ws.cell(row=r, column=5, value=source)
+    _text(ws, r, 5, source)
     if name:
         sh.name(name)
     sh.row += 1
@@ -496,6 +505,194 @@ def build_valuation_workbook(w, industry=None) -> bytes:
     ] + [f"- {n}" for n in w.notes] + ([] if w.notes else ["- none"])
     for i, line in enumerate(lines, start=1):
         notes_ws.cell(row=i, column=1, value=line)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# DCF (Tier 9c): Damodaran's FCFF model as live formulas
+# ---------------------------------------------------------------------------
+
+# (field, Excel name, label, format, in $ millions?)
+_DCF_INPUTS = [
+    ("revenue", "Revenue_base", "Revenue, base year (TTM)", FMT_USD, True),
+    ("ebit", "EBIT_base", "EBIT, base year (TTM)", FMT_USD, True),
+    ("revenue_growth_next_year", "g_1", "Revenue growth, next year", FMT_PCT, False),
+    ("revenue_cagr_2_5", "g_2_5", "Revenue growth (CAGR), years 2-5", FMT_PCT, False),
+    ("operating_margin_next_year", "Margin_1", "Operating margin, next year", FMT_PCT, False),
+    ("target_operating_margin", "Margin_target", "Target operating margin", FMT_PCT, False),
+    ("margin_convergence_year", "Convergence_year", "Year the target margin is reached", "0", False),
+    ("effective_tax_rate", "Tax_effective", "Effective tax rate (years 1-5)", FMT_PCT, False),
+    ("marginal_tax_rate", "Tax_marginal", "Marginal tax rate (terminal)", FMT_PCT, False),
+    ("sales_to_capital_1_5", "S2C_1_5", "Sales to capital, years 1-5", '0.00"x"', False),
+    ("sales_to_capital_6_10", "S2C_6_10", "Sales to capital, years 6-10", '0.00"x"', False),
+    ("initial_cost_of_capital", "WACC_initial", "Initial cost of capital (years 1-5)", FMT_PCT, False),
+    ("risk_free_rate", "Rf_dcf", "Risk-free rate", FMT_PCT, False),
+    ("terminal_growth", "g_stable", "Growth after year 10", FMT_PCT, False),
+    ("terminal_cost_of_capital", "WACC_stable", "Cost of capital after year 10", FMT_PCT, False),
+    ("terminal_roic", "RONIC", "Return on capital after year 10", FMT_PCT, False),
+    ("probability_of_failure", "P_failure", "Probability of failure", FMT_PCT, False),
+    ("distress_proceeds_pct", "Distress_pct", "Distress proceeds, % of operating asset value", FMT_PCT, False),
+    ("debt", "Debt_dcf", "Debt", FMT_USD, True),
+    ("minority_interests", "Minority", "Minority interests", FMT_USD, True),
+    ("cash", "Cash_dcf", "Cash + short-term investments", FMT_USD, True),
+    ("non_operating_assets", "NonOp", "Non-operating assets", FMT_USD, True),
+    ("options_value", "Options", "Value of options", FMT_USD, True),
+    ("shares", "Shares_m", "Shares outstanding (millions)", FMT_USD1, True),
+    ("price", "Price", "Price per share ($)", "0.00", False),
+]
+
+
+def build_dcf_workbook(result) -> bytes:
+    """`result` is a dcf.DcfResult. Every projected figure is an Excel
+    formula on the blue inputs, so changing a driver re-values the company."""
+    import dcf as dcf_mod
+
+    i = result.inputs
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "DCF"
+    widths = [44, 14] + [13] * 11 + [13]
+    for col, wdt in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(col)].width = wdt
+    ws.cell(row=1, column=1, value=f"{i.ticker}: discounted cash flow (Damodaran FCFF model)").font = Font(bold=True, size=13)
+    ws.cell(row=2, column=1, value="Blue = input (source in column G); black = formula. Dollars in $ millions.")
+
+    # --- Inputs
+    r = 4
+    for c, h in enumerate(["Input", "Value", "Company today", "Industry", "Total market", "", "Source / story"], start=1):
+        cell = ws.cell(row=r, column=c, value=h)
+        cell.font, cell.fill = HEADER_FONT, HEADER_FILL
+    r += 1
+    comp_fmt = {"rate": FMT_PCT, "multiple": '0.00"x"'}
+    for key, name, label, fmt, millions in _DCF_INPUTS:
+        v = getattr(i, key)
+        ws.cell(row=r, column=1, value=label)
+        cell = ws.cell(row=r, column=2, value=(_m(v) if millions else v))
+        cell.number_format, cell.font = fmt, INPUT_FONT
+        wb.defined_names[name] = DefinedName(name, attr_text=f"'DCF'!$B${r}")
+        cmp_ = i.comparisons.get(key)
+        if cmp_:
+            kind = dcf_mod.INPUT_LABELS.get(key, ("", "", "rate"))[2]
+            for off, val in enumerate(cmp_):
+                if val is not None and not (isinstance(val, float) and pd.isna(val)):
+                    ws.cell(row=r, column=3 + off, value=val).number_format = comp_fmt.get(kind, FMT_NUM)
+        _text(ws, r, 7, i.sources.get(key, "your input"))
+        r += 1
+
+    # --- Year-by-year table
+    r += 1
+    header_row = r
+    cols = ["", "Base"] + [str(t) for t in range(1, 11)] + ["Terminal"]
+    for c, h in enumerate(cols, start=1):
+        cell = ws.cell(row=r, column=c, value=h)
+        cell.font, cell.fill = HEADER_FONT, HEADER_FILL
+    r += 1
+    year_row = r
+    ws.cell(row=r, column=1, value="Year (t)")
+    for c in range(2, 15):
+        ws.cell(row=r, column=c, value=c - 2)  # Base = 0 ... Terminal = 11
+    rows = {}
+    labels = ["Revenue growth", "Revenue", "Operating margin", "EBIT (operating income)", "Tax rate",
+              "EBIT x (1 - t)", "Sales to capital", "Reinvestment", "FCFF", "Cost of capital",
+              "Cumulative discount factor", "PV of FCFF"]
+    for k, label in enumerate(labels, start=1):
+        rows[label] = year_row + k
+        ws.cell(row=year_row + k, column=1, value=label)
+
+    def at(label, col):
+        return f"{get_column_letter(col)}{rows[label]}"
+
+    fmts = {"Revenue growth": FMT_PCT, "Revenue": FMT_USD, "Operating margin": FMT_PCT,
+            "EBIT (operating income)": FMT_USD, "Tax rate": FMT_PCT, "EBIT x (1 - t)": FMT_USD,
+            "Sales to capital": '0.00"x"', "Reinvestment": FMT_USD, "FCFF": FMT_USD, "Cost of capital": FMT_PCT,
+            "Cumulative discount factor": FMT_RATIO, "PV of FCFF": FMT_USD}
+    base, term = 2, 14
+    put = lambda label, col, formula: ws.cell(row=rows[label], column=col, value=formula)  # noqa: E731
+    put("Revenue", base, "=Revenue_base")
+    put("Operating margin", base, "=EBIT_base/Revenue_base")
+    put("EBIT (operating income)", base, "=EBIT_base")
+    put("Tax rate", base, "=Tax_effective")
+    for col in range(3, 13):  # years 1..10
+        t = f"{get_column_letter(col)}${year_row}"
+        prev = col - 1
+        put("Revenue growth", col, f"=IF({t}=1,g_1,IF({t}<=5,g_2_5,g_2_5-(g_2_5-g_stable)*({t}-5)/5))")
+        put("Revenue", col, f"={at('Revenue', prev)}*(1+{at('Revenue growth', col)})")
+        put("Operating margin", col,
+            f"=IF({t}>=Convergence_year,Margin_target,Margin_1+(Margin_target-Margin_1)*({t}-1)/(Convergence_year-1))")
+        put("EBIT (operating income)", col, f"={at('Revenue', col)}*{at('Operating margin', col)}")
+        put("Tax rate", col, f"=IF({t}<=5,Tax_effective,Tax_effective+(Tax_marginal-Tax_effective)*({t}-5)/5)")
+        put("EBIT x (1 - t)", col, f"={at('EBIT (operating income)', col)}*(1-{at('Tax rate', col)})")
+        put("Sales to capital", col, f"=IF({t}<=5,S2C_1_5,S2C_6_10)")
+        put("Reinvestment", col, f"=({at('Revenue', col)}-{at('Revenue', prev)})/{at('Sales to capital', col)}")
+        put("FCFF", col, f"={at('EBIT x (1 - t)', col)}-{at('Reinvestment', col)}")
+        put("Cost of capital", col,
+            f"=IF({t}<=5,WACC_initial,WACC_initial+(WACC_stable-WACC_initial)*({t}-5)/5)")
+        prev_df = "1" if col == 3 else at("Cumulative discount factor", prev)
+        put("Cumulative discount factor", col, f"={prev_df}/(1+{at('Cost of capital', col)})")
+        put("PV of FCFF", col, f"={at('FCFF', col)}*{at('Cumulative discount factor', col)}")
+    put("Revenue growth", term, "=g_stable")
+    put("Revenue", term, f"={at('Revenue', 12)}*(1+g_stable)")
+    put("Operating margin", term, "=Margin_target")
+    put("EBIT (operating income)", term, f"={at('Revenue', term)}*{at('Operating margin', term)}")
+    put("Tax rate", term, "=Tax_marginal")
+    put("EBIT x (1 - t)", term, f"={at('EBIT (operating income)', term)}*(1-{at('Tax rate', term)})")
+    put("Reinvestment", term, f"=g_stable/RONIC*{at('EBIT x (1 - t)', term)}")
+    put("FCFF", term, f"={at('EBIT x (1 - t)', term)}-{at('Reinvestment', term)}")
+    put("Cost of capital", term, "=WACC_stable")
+    for label, rr in rows.items():
+        for col in range(2, 15):
+            ws.cell(row=rr, column=col).number_format = fmts[label]
+
+    # --- Valuation
+    r = rows["PV of FCFF"] + 2
+    ws.cell(row=r, column=1, value="Valuation").font = SECTION_FONT
+    r += 1
+    fc = rows["FCFF"]
+    steps = [
+        ("PV of FCFF, years 1-10", f"=SUM(C{rows['PV of FCFF']}:L{rows['PV of FCFF']})", FMT_USD, "PV_FCFF"),
+        ("Terminal value", f"=N{fc}/(WACC_stable-g_stable)", FMT_USD, "Terminal_value"),
+        ("PV of terminal value", f"=Terminal_value*L{rows['Cumulative discount factor']}", FMT_USD, "PV_terminal"),
+        ("Value of operating assets (going concern)", "=PV_FCFF+PV_terminal", FMT_USD, "Operating_value_gc"),
+        ("Value of operating assets (after failure risk)",
+         "=Operating_value_gc*(1-P_failure)+P_failure*Distress_pct*Operating_value_gc", FMT_USD, "Operating_value"),
+        ("- Debt", "=-Debt_dcf", FMT_USD, None),
+        ("- Minority interests", "=-Minority", FMT_USD, None),
+        ("+ Cash", "=Cash_dcf", FMT_USD, None),
+        ("+ Non-operating assets", "=NonOp", FMT_USD, None),
+        ("Value of equity", "=Operating_value-Debt_dcf-Minority+Cash_dcf+NonOp", FMT_USD, "Equity_value"),
+        ("- Value of options", "=-Options", FMT_USD, None),
+        ("Value of equity in common stock", "=Equity_value-Options", FMT_USD, "Common_equity_value"),
+        ("Estimated value per share ($)", "=Common_equity_value/Shares_m", "0.00", "Value_per_share"),
+        ("Price ($)", "=Price", "0.00", None),
+        ("Value / price - 1", "=IF(Price>0,Value_per_share/Price-1,\"\")", FMT_PCT, "Upside"),
+    ]
+    for label, formula, fmt, name in steps:
+        ws.cell(row=r, column=1, value=label)
+        c = ws.cell(row=r, column=2, value=formula)
+        c.number_format = fmt
+        ws.cell(row=r, column=3, value=formula.lstrip("="))
+        if name:
+            wb.defined_names[name] = DefinedName(name, attr_text=f"'DCF'!$B${r}")
+        r += 1
+    ws.freeze_panes = ws.cell(row=header_row + 1, column=2)
+
+    # --- Stories and notes
+    notes = wb.create_sheet("Story & notes")
+    notes.column_dimensions["A"].width = 24
+    notes.column_dimensions["B"].width = 110
+    lines = [("Story", "")] + [(k.replace("_", " ").title(), v) for k, v in i.stories.items() if v] + [
+        ("", ""),
+        ("Model", "Damodaran's FCFF valuation (fcffsimpleginzu): growth for 10 years, margins converging to a "
+                  "target, reinvestment = change in revenue / sales-to-capital, cost of capital moving to a "
+                  "mature rate in years 6-10, terminal reinvestment = g / RONIC."),
+        ("Generated", f"{dt.date.today().isoformat()} by the Financial Terminal"),
+    ] + [("Warning", n) for n in result.notes]
+    for k, (a, b) in enumerate(lines, start=1):
+        notes.cell(row=k, column=1, value=a).font = SECTION_FONT if a == "Story" else Font()
+        _text(notes, k, 2, b)
 
     buf = io.BytesIO()
     wb.save(buf)

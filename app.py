@@ -21,6 +21,7 @@ import streamlit as st
 
 import beta as beta_mod
 import damodaran_industry
+import dcf
 import excel_export
 import fred_data
 import sec_edgar
@@ -227,7 +228,9 @@ if "df" not in st.session_state:
 # list and controls live in its own tab body, not the sidebar, since
 # it isn't tied to the single "Ticker" box above at all).
 # Tier 6d adds a third, Valuation, with its own controls too.
-tab_single, tab_comparables, tab_valuation = st.tabs(["Single Company", "Comparables Analysis", "Valuation"])
+tab_single, tab_comparables, tab_valuation, tab_dcf = st.tabs(
+    ["Single Company", "Comparables Analysis", "Valuation", "DCF"]
+)
 
 with tab_single:
     if fetch_clicked:
@@ -744,5 +747,187 @@ with tab_valuation:
                 label="Export industry comparison to CSV",
                 data=cmp_.frame().drop(columns="Format").to_csv(index=False).encode("utf-8"),
                 file_name=f"industry_{result.ticker}.csv",
+                mime="text/csv",
+            )
+
+
+# ---------------------------------------------------------------------------
+# DCF tab (Tier 9c): Damodaran's FCFF model, prefilled and overridable
+# ---------------------------------------------------------------------------
+
+DCF_MONEY_FIELDS = [  # (field, label) -- entered in $ millions
+    ("debt", "Debt ($M)"),
+    ("minority_interests", "Minority interests ($M)"),
+    ("cash", "Cash + short-term investments ($M)"),
+    ("non_operating_assets", "Non-operating assets ($M)"),
+    ("options_value", "Value of employee options ($M)"),
+]
+DCF_STORY_GROUPS = ["Growth", "Profitability", "Growth efficiency", "Risk", "Failure"]
+
+
+def _dcf_widget_value(key: str, fmt: str, value):
+    """Model value -> widget value (rates shown in %)."""
+    return round(value * 100, 4) if fmt == "rate" else value
+
+
+def _load_dcf_defaults(inputs: "dcf.DcfInputs") -> None:
+    st.session_state.dcf_base = inputs
+    for key, (_, _, fmt) in dcf.INPUT_LABELS.items():
+        v = getattr(inputs, key)
+        st.session_state[f"dcf_{key}"] = int(v) if fmt == "year" else float(_dcf_widget_value(key, fmt, v))
+    for key, _ in DCF_MONEY_FIELDS:
+        st.session_state[f"dcf_{key}"] = float(getattr(inputs, key) / 1e6)
+    st.session_state.dcf_shares = float(inputs.shares / 1e6)
+    for g in DCF_STORY_GROUPS:
+        st.session_state[f"dcf_story_{g}"] = ""
+
+
+def _fmt_dcf_cell(row: str, v) -> str:
+    if v is None or pd.isnull(v):
+        return ""
+    if row in ("Revenue growth", "Operating margin", "Tax rate", "Cost of capital"):
+        return f"{v:.2%}"
+    if row == "Sales to capital":
+        return f"{v:.2f}x"
+    if row == "Cumulative discount factor":
+        return f"{v:.4f}"
+    return f"{v / 1e6:,.0f}"
+
+
+with tab_dcf:
+    st.subheader("Discounted cash flow (Damodaran's FCFF model)")
+    st.caption(
+        "A replica of Aswath Damodaran's free-cash-flow-to-the-firm valuation. The base year comes from SEC "
+        "EDGAR (trailing twelve months), the cost of capital from the Valuation tab, comparisons from his "
+        "industry data. Every input is prefilled and can be changed — write the story behind each number."
+    )
+    dcf_cols = st.columns([1, 1, 3])
+    dcf_ticker = dcf_cols[0].text_input("Ticker", value="MSFT", key="dcf_ticker").strip().upper()
+    dcf_cols[1].markdown("&nbsp;")
+    load_clicked = dcf_cols[1].button("Load company", type="primary", key="dcf_load")
+    dcf_cols[2].caption(
+        "Uses the Valuation tab's last result for the same ticker (with its beta, lease and spread choices); "
+        "otherwise runs it with default settings."
+    )
+    if load_clicked and dcf_ticker:
+        with st.spinner(f"Building {dcf_ticker}'s base year..."):
+            try:
+                w = st.session_state.get("val_result")
+                if w is None or w.ticker != dcf_ticker:
+                    w = valuation.build_wacc(dcf_ticker)
+                comp = st.session_state.get("val_industry_cmp")
+                if comp is None or comp.ticker != dcf_ticker:
+                    comp = None
+                    if w.industry:
+                        try:
+                            comp = damodaran_industry.build_industry_comparison(
+                                dcf_ticker, industry=w.industry, wacc=w, industry_source=w.industry_source)
+                        except damodaran_industry.IndustryDataError:
+                            comp = None
+                _load_dcf_defaults(dcf.default_inputs(w, comp))
+            except (valuation.ValuationError, sec_edgar.SecEdgarError, fred_data.FredError, dcf.DcfError) as e:
+                st.error(str(e))
+
+    base = st.session_state.get("dcf_base")
+    if base is not None:
+        st.markdown(f"#### {base.ticker}: inputs")
+        st.caption(
+            f"Base year (TTM): revenue ${base.revenue / 1e6:,.0f}M, EBIT ${base.ebit / 1e6:,.0f}M "
+            f"({base.ebit / base.revenue:.2%} margin). Rates in %. The source of each default is in the table below."
+        )
+        overrides = {}
+        for group in DCF_STORY_GROUPS + ["Taxes", "Stable growth"]:
+            keys = [k for k, (g, _, _) in dcf.INPUT_LABELS.items() if g == group]
+            if not keys:
+                continue
+            st.markdown(f"**{group}**")
+            cols = st.columns(len(keys) + (1 if group in DCF_STORY_GROUPS else 0))
+            for col, key in zip(cols, keys):
+                _, label, fmt = dcf.INPUT_LABELS[key]
+                if fmt == "year":
+                    overrides[key] = col.number_input(label, min_value=1, max_value=10, step=1, key=f"dcf_{key}")
+                elif fmt == "rate":
+                    overrides[key] = col.number_input(f"{label} (%)", step=0.1, format="%.2f", key=f"dcf_{key}") / 100
+                else:
+                    overrides[key] = col.number_input(label, min_value=0.01, step=0.05, format="%.2f",
+                                                      key=f"dcf_{key}")
+            if group in DCF_STORY_GROUPS:
+                cols[-1].text_area(f"{group} story", key=f"dcf_story_{group}", height=68,
+                                   placeholder="Why this number? (goes into the Excel export)")
+        st.markdown("**From operating assets to value per share**")
+        cols = st.columns(len(DCF_MONEY_FIELDS) + 1)
+        for col, (key, label) in zip(cols, DCF_MONEY_FIELDS):
+            overrides[key] = col.number_input(label, step=100.0, format="%.0f", key=f"dcf_{key}") * 1e6
+        overrides["shares"] = cols[-1].number_input("Shares (millions)", min_value=0.001, step=1.0, format="%.1f",
+                                                    key="dcf_shares") * 1e6
+        overrides["stories"] = {g: st.session_state.get(f"dcf_story_{g}", "") for g in DCF_STORY_GROUPS}
+        inputs = base.with_overrides(**overrides)
+        changed = {k for k in overrides if k != "stories"
+                   and abs(overrides[k] - getattr(base, k)) > 1e-6 * max(1.0, abs(getattr(base, k)))}
+        if changed:
+            inputs.sources = {**base.sources, **{k: "your override" for k in changed}}
+
+        try:
+            res = dcf.run_dcf(inputs)
+        except dcf.DcfError as e:
+            st.error(str(e))
+            res = None
+        if res is not None:
+            st.markdown(f"#### {base.ticker}: value")
+            m = st.columns(4)
+            m[0].metric("Estimated value per share", f"${res.value_per_share:,.2f}")
+            m[1].metric("Price (Finviz)", "—" if not res.price else f"${res.price:,.2f}")
+            m[2].metric("Value / price − 1", "—" if res.upside is None else f"{res.upside:+.1%}",
+                        help="Positive = undervalued on these assumptions")
+            m[3].metric("Value of operating assets", f"${res.value_of_operating_assets / 1e9:,.1f}B")
+            for note in res.notes:
+                st.warning(note)
+
+            st.markdown("##### Year by year ($ millions)")
+            table = res.table.copy().astype(object)
+            for row in table.index:
+                table.loc[row] = [_fmt_dcf_cell(row, v) for v in res.table.loc[row]]
+            st.dataframe(table, use_container_width=True, height=36 * (len(table) + 1) + 4)
+
+            b1, b2 = st.columns([1, 1])
+            with b1:
+                st.markdown("##### Valuation bridge")
+                bridge = res.bridge()
+                shown = bridge.copy()
+                shown["Value"] = [
+                    "—" if v is None or pd.isnull(v)
+                    else f"{v:.2%}" if item in ("Probability of failure", "Value / price - 1")
+                    else f"${v:,.2f}" if item in ("Estimated value per share", "Price")
+                    else f"{v / 1e6:,.1f}M" if item == "Shares outstanding"
+                    else ("−" if v < -0.5e6 else "") + f"${abs(v) / 1e6:,.0f}M"
+                    for item, v in zip(bridge["Item"], bridge["Value"])
+                ]
+                st.dataframe(shown, use_container_width=True, hide_index=True)
+            with b2:
+                st.markdown("##### Base year and comparison")
+                frame = dcf.inputs_frame(inputs)
+                cmp_shown = frame[["Driver", "Input"]].copy()
+                for col in ["Value", "Company today", "Industry", "Total market"]:
+                    cmp_shown[col] = [
+                        "" if v is None or pd.isnull(v) else f"{v:.0f}" if k == "year"
+                        else f"{v:.2f}x" if k == "multiple" else f"{v:.2%}"
+                        for k, v in zip(frame["Format"], frame[col])
+                    ]
+                cmp_shown["Source"] = frame["Source"]
+                st.dataframe(cmp_shown, use_container_width=True, hide_index=True)
+
+            dl = st.columns(2)
+            dl[0].download_button(
+                label="Export DCF to Excel (live formulas)",
+                data=excel_export.build_dcf_workbook(res),
+                file_name=f"dcf_{base.ticker}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                type="primary",
+            )
+            csv = pd.concat([res.table, res.bridge().set_index("Item")[["Value"]]], axis=0)
+            dl[1].download_button(
+                label="Export DCF to CSV",
+                data=csv.to_csv().encode("utf-8"),
+                file_name=f"dcf_{base.ticker}.csv",
                 mime="text/csv",
             )
