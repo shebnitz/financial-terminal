@@ -82,6 +82,9 @@ quarterly (10-Q) toggle, comparing two companies side by side, or a
 simple line chart of a metric over time (Streamlit's `st.line_chart`
 takes a DataFrame directly).
 
-SCREENSHOT (v1.0)
-<img width="1903" height="947" alt="image" src="https://github.com/user-attachments/assets/84f8933f-e12f-40fe-bae9-6365af2d1518" />
+SCREENSHOT (v1.4)
+<img width="3786" height="1797" alt="V1 4" src="https://github.com/user-attachments/assets/6e0eabf5-97b0-4e50-9747-2c0666307eaa" />
+<img width="2240" height="2400" alt="valuation_eva" src="https://github.com/user-attachments/assets/800efc47-29f0-41a5-b0f8-1fa143843476" />
+
+
 
