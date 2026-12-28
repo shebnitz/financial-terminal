@@ -5,3 +5,4 @@ python-dotenv>=1.0
 pytest>=8.0
 finvizfinance>=1.5
 openpyxl>=3.1
+xlrd>=2.0
