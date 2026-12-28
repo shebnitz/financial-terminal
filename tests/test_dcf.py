@@ -218,6 +218,11 @@ def _load_tab(monkeypatch):
     monkeypatch.setattr(sec_edgar, "get_cik_for_ticker", lambda t: "0000000000")
     monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: _facts())
     monkeypatch.setattr(di, "company_fundamentals", lambda t, ebit=None: _fundamentals())
+    import consensus
+
+    def no_consensus(t, base=None):
+        raise consensus.ConsensusError(f"{t}: not covered by Financial Modeling Prep's free plan")
+    monkeypatch.setattr(consensus, "fmp_consensus", no_consensus)
     at = AppTest.from_file(APP_PATH, default_timeout=30).run()
     at.text_input(key="dcf_ticker").set_value("FAKE").run()
     at.button(key="dcf_load").click().run()

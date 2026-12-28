@@ -22,6 +22,7 @@ financial-terminal/
 ├── excel_export.py       <- Valuation tab as an Excel workbook of live formulas
 ├── damodaran_industry.py <- Damodaran industry averages, bottom-up beta, comparison
 ├── dcf.py               <- Damodaran FCFF valuation (the DCF tab)
+├── consensus.py         <- analyst consensus (FMP, manual entry, Finviz)
 ├── damodaran_snapshot.py <- offline fallback copies of Damodaran's tables
 ├── config.py             <- reads your contact info from .env
 ├── tests/

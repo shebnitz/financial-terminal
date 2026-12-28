@@ -9,7 +9,7 @@ and keep *this* file updated with every future change, the same discipline the o
 followed.
 
 Last synced from the Claude Docs charter (`520a4d43-dd8d-4fb6-a0fb-3c3b090418e4`) at **v1.15
-(2026-12-20)**; maintained directly in this file since then (current: **v1.23, 2026-12-28**). If you change scope, ship a tier, fix a bug, or make a decision worth
+(2026-12-20)**; maintained directly in this file since then (current: **v1.24, 2026-12-28**). If you change scope, ship a tier, fix a bug, or make a decision worth
 remembering, update this file in the same commit/session — don't let it drift the way a
 second source of truth always eventually does.
 
@@ -64,7 +64,7 @@ being deleted; see Section 9 for the recommendation on what happens to it.
 **Status as of this charter:** the first working slice is built and running — `sec_edgar.py`
 looks up any ticker's CIK, fetches its XBRL company facts, and builds a table for one of the
 three statements; `app.py` is the Streamlit GUI on top of it (ticker box, statement picker,
-CSV export); an offline test suite (3 tests, at charter-creation time — now 284) verifies the
+CSV export); an offline test suite (3 tests, at charter-creation time — now 298) verifies the
 trickier parsing logic without touching the network. The owner has it running end-to-end and is
 partway through setting up Git/GitHub.
 
@@ -837,6 +837,32 @@ decision gets made:
   workbooks recalculated in LibreOffice reproduce the app's value per share exactly, with no
   formula errors. 19 new offline tests (`tests/test_dcf.py`, incl. AppTest runs, a LibreOffice
   recalculation and a perpetuity check of the engine); 284 passing.
+- **v1.24** (2026-12-28) — **Tier 9d, the consensus layer** (`consensus.py`), completing Tier 9.
+  Analyst estimates of financial drivers, not ratings: revenue growth next year (Rev FY+1 ÷ Rev
+  FY0 − 1), the 5-year revenue CAGR ((Rev FY+5 ÷ Rev FY0)^(1/5) − 1), the implied CAGR for years
+  2–5, operating margin at FY+5 (EBIT ÷ revenue), each with source, date, analyst count and the
+  low/high range. FY0 is the last 10-K **from SEC**, so growth is measured from the audited base;
+  estimates are lined up by fiscal year end (±4 months, so 52/53-week years like NVDA's line up;
+  a gap stops the series). Sources: **Financial Modeling Prep** free plan (`stable/analyst-estimates`,
+  annual, ≤10 rows per call — the plan's limit; large US companies only, e.g. MU and SMCI are
+  refused, which the app says plainly); **manual entry** in the DCF tab (e.g. Koyfin's figures);
+  **Finviz "EPS next 5Y"** for context. Yahoo's estimates endpoint was tried and dropped: it
+  needs a login cookie from a host the environment doesn't allow. **The FMP key never touches the
+  repo:** in the cloud it's a network secret on the `financial-terminal` environment, injected by
+  the proxy as an `apikey` header; locally the app sends `FMP_API_KEY` from `.env` (placeholder in
+  `.env.example`). **GAAP vs Street:** the Street's FY0 EBIT is compared with SEC operating income
+  (KO +27%, T +7%, MSFT +1%, NVDA −3%), and when consensus drives the DCF the target margin is put
+  on a GAAP basis by that gap (KO: Street 43.3% → 34.0%), both shown. In the DCF tab a checkbox
+  (on when consensus loads) sets growth next year, years 2–5 growth and the target margin
+  (reached at the consensus horizon) from the consensus; every source names it with its analyst
+  count. Each fetch or manual entry is saved as a dated snapshot (`.cache/consensus_history/`),
+  charted as estimate revisions once two exist. Excel: a **Consensus** sheet — estimates as blue
+  inputs, growth / CAGR / margin / GAAP gap as named formulas (`Cons_g1`, `Cons_CAGR`,
+  `Cons_g_2_5`, `Cons_margin`, `Cons_margin_GAAP`). Live (DCF value per share, plain defaults →
+  consensus, vs price): MSFT $348 → $621 vs $467; KO $47 → $44 vs $94; T $13 → $31 vs $24; NVDA
+  $557 → $471 vs $142; all four workbooks recalculated in LibreOffice match the app exactly. 14
+  new offline tests (`tests/test_consensus.py`, incl. AppTest runs and a LibreOffice
+  recalculation); 298 passing.
 - **v1.19.1** (2026-12-27) — the desktop launcher now pulls the latest `main` and installs any
   new requirements before starting the app, so a merged PR is one double-click away from being
   tested. No app code changed.
@@ -845,7 +871,7 @@ decision gets made:
 
 ## 2. Current State: What's Built
 
-As of 2026-12-28 (v1.23), in this repo:
+As of 2026-12-28 (v1.24), in this repo:
 
 - **`sec_edgar.py`** (77,598 bytes) — the data layer. `STATEMENTS` tag map covering all three
   statements per Section 1.3 above, `build_statement()` with the first-tag-wins fallback
@@ -873,6 +899,9 @@ As of 2026-12-28 (v1.23), in this repo:
 - **`dcf.py`** (v1.23) — Damodaran's FCFF valuation: prefilled inputs (`default_inputs`), the
   ten-year model (`run_dcf`), the bridge to value per share. No Streamlit imports;
   `python dcf.py MSFT` prints a valuation. Its Excel export is `excel_export.build_dcf_workbook`.
+- **`consensus.py`** (v1.24) — analyst consensus on financial drivers (FMP free plan, manual
+  entry, Finviz EPS next 5Y), lined up with SEC's last 10-K, with dated snapshots for revisions.
+  No Streamlit imports; `python consensus.py MSFT` prints it.
 - **`damodaran_snapshot.py`** (v1.19) — built-in fallback copies of Damodaran's implied ERP,
   country risk table and (v1.22) industry averages, used only when his site can't be reached.
 - **`config.py`** (1,409 bytes) — reads SEC contact info from `.env`.
@@ -880,7 +909,7 @@ As of 2026-12-28 (v1.23), in this repo:
   Tag Coverage work, not a numbered Tier) for checking whether a given ticker's real SEC filing
   data actually populates every field the app expects, surfacing gaps before the owner finds them
   by hand.
-- **`tests/`** — 284 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_beta.py`, `test_excel_export.py`, `test_damodaran_industry.py`, `test_dcf.py`, `test_app.py`,
+- **`tests/`** — 298 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_beta.py`, `test_excel_export.py`, `test_damodaran_industry.py`, `test_dcf.py`, `test_consensus.py`, `test_app.py`,
   `test_app_comparables.py`, `test_comparables.py`, `test_concurrent_comparables.py`,
   `test_coverage_check.py`, `test_dollar_units.py`, `test_error_handling.py`,
   `test_growth_chart.py`, `test_period_type.py`, `test_trend_chart.py`, `test_ttm_column.py`.
@@ -928,7 +957,7 @@ In priority order (re-confirmed by the owner 2026-12-27):
      reinvestment = g ÷ RONIC, probability of failure, debt / cash / minority interests /
      non-operating assets / options, value per share; every input prefilled and overridable,
      story text boxes, the full year-by-year table, Excel export with live formulas.
-   - [ ] **9d — Consensus layer** (note: Damodaran's `histgr` already carries analysts'
+   - [x] **9d — Consensus layer (v1.24)** (note: Damodaran's `histgr` already carries analysts'
      expected revenue growth, 2y and 5y, at the *industry* level — shown since v1.22): analyst estimates of financial drivers (not buy/sell/hold):
      revenue growth, 5-year revenue CAGR = (Rev FY+5 ÷ Rev FY0)^(1/5) − 1, operating margin at
      t+5 = EBIT FY+5 ÷ Rev FY+5, each with source, date, analyst count and low/high range.
@@ -1008,6 +1037,16 @@ Keep this section honest and current — it's the "don't assume, check here firs
   which overstates for hyper-growth names (NVDA) — 9d's consensus should replace it. (6) Distress
   proceeds are a % of the going-concern value, not of book capital. (7) Story boxes aren't saved
   between sessions (they go into the Excel export only).
+- **Consensus (v1.24) limitations:** (1) FMP's free plan covers large US companies only
+  (MU, SMCI refused) — manual entry covers the rest. (2) FMP doesn't say which brokers are in
+  the average or when each estimate was made; the outer years rest on fewer analysts (T's FY+5:
+  6) and can jump oddly (MSFT FY+5 +32%). (3) The GAAP adjustment scales the target margin by the
+  FY0 gap — one year's gap, assumed constant. (4) Growth is measured from FY0 (the last 10-K) but
+  the DCF's base year is TTM, so for a company late in its fiscal year, year 1 slightly
+  overstates (MSFT: TTM revenue is already 4% above FY0). (5) Manual entry has no low/high range
+  or per-year analyst counts. (6) Snapshots live in `.cache/` (local, not in git) — revisions
+  build up only on the machine that runs the app. (7) Yahoo's estimates need a login cookie;
+  not used.
 - **No free source for genuine single-name daily CDS exists.** (Answered as a direct factual
   question this session, not a code gap, but worth keeping here since it'll likely come up
   again if credit-risk features get built.) Proprietary vendors (S&P Global/former IHS Markit,
@@ -1021,7 +1060,9 @@ Keep this section honest and current — it's the "don't assume, check here firs
   personal environment named `financial-terminal` whose network allowlist includes
   `data.sec.gov`, `www.sec.gov`, `fred.stlouisfed.org`, `api.stlouisfed.org` (unused so far),
   `pages.stern.nyu.edu` (Damodaran, v1.18), `query1.finance.yahoo.com` (prices for beta, v1.20)
-  and `finviz.com`, so live SEC, FRED, Damodaran and Yahoo checks work there. Any other host must be added to that environment first. Cloud sessions must not send the owner's real name/email to SEC — use a
+  and `finviz.com`, plus a network secret for `financialmodelingprep.com` (the owner's free FMP
+  key, v1.24 — saved through the credential form, injected as an `apikey` header, which also
+  allows the host), so live SEC, FRED, Damodaran and Yahoo checks work there. Any other host must be added to that environment first. Cloud sessions must not send the owner's real name/email to SEC — use a
   generic contact string in the User-Agent for ad-hoc checks.
 
 ---
@@ -1037,8 +1078,8 @@ Replaces Section 1.10 items 3 and 5 for Claude Code work; everything else in 1.1
    opens a PR — without stopping for step-by-step approval.
 3. **The owner merges every PR.** Claude never pushes to or merges into `main`. Each merged PR is
    the owner's checkpoint.
-4. **Every new function gets an offline test before "done."** The suite only grows (284 at
-   v1.23).
+4. **Every new function gets an offline test before "done."** The suite only grows (298 at
+   v1.24).
 5. **PR summaries instead of teaching guides.** Each PR states what changed, why, the visible
    effect on numbers, and what live-data checks ran. A narrated `TIERx_GUIDE.md` only when the
    owner asks for one.
@@ -1103,6 +1144,7 @@ Financial Terminal/
 ├── excel_export.py               <- live-formula Excel export of the Valuation tab (v1.21)
 ├── damodaran_industry.py         <- Damodaran industry averages + bottom-up beta (v1.22)
 ├── dcf.py                        <- Damodaran FCFF valuation, the DCF tab's engine (v1.23)
+├── consensus.py                  <- analyst consensus: FMP, manual entry, Finviz (v1.24)
 ├── damodaran_snapshot.py         <- fallback copies of Damodaran's ERP / country / industry tables
 ├── coverage_check.py             <- tag-coverage diagnostic tool
 ├── app.py                         <- the Streamlit GUI
@@ -1126,7 +1168,8 @@ Financial Terminal/
     ├── test_beta.py
     ├── test_excel_export.py
     ├── test_damodaran_industry.py
-    └── test_dcf.py
+    ├── test_dcf.py
+    └── test_consensus.py
 ```
 
 (Also present, not part of the app itself: `Financial Terminal Project Charter & Framework

@@ -545,7 +545,7 @@ _DCF_INPUTS = [
 ]
 
 
-def build_dcf_workbook(result) -> bytes:
+def build_dcf_workbook(result, consensus=None) -> bytes:
     """`result` is a dcf.DcfResult. Every projected figure is an Excel
     formula on the blue inputs, so changing a driver re-values the company."""
     import dcf as dcf_mod
@@ -679,6 +679,9 @@ def build_dcf_workbook(result) -> bytes:
         r += 1
     ws.freeze_panes = ws.cell(row=header_row + 1, column=2)
 
+    if consensus is not None:
+        _consensus_sheet(wb, consensus)
+
     # --- Stories and notes
     notes = wb.create_sheet("Story & notes")
     notes.column_dimensions["A"].width = 24
@@ -697,3 +700,74 @@ def build_dcf_workbook(result) -> bytes:
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def _consensus_sheet(wb, c) -> None:
+    """Analyst consensus: the Street's revenue / EBIT by fiscal year (blue
+    inputs) and the drivers the DCF takes from them, as formulas."""
+    ws = wb.create_sheet("Consensus")
+    for col, wdt in zip("ABCDEFGHIJ", [20, 14, 14, 14, 14, 12, 14, 12, 10, 60]):
+        ws.column_dimensions[col].width = wdt
+    ws.cell(row=1, column=1, value=f"{c.ticker}: analyst consensus").font = Font(bold=True, size=13)
+    _text(ws, 2, 1, f"Source: {c.source}, as of {c.as_of}. FY0 = last 10-K (SEC), fiscal year ending "
+                    f"{c.fy0_end}. $ millions; blue = input, black = formula.")
+    hdr = ["Year", "Fiscal year end", "Revenue", "Low", "High", "Growth", "EBIT", "Op. margin", "Analysts"]
+    for k, h in enumerate(hdr, start=1):
+        cell = ws.cell(row=4, column=k, value=h)
+        cell.font, cell.fill = HEADER_FONT, HEADER_FILL
+    rows = [("FY0 (SEC actual)", c.fy0_end, c.fy0_revenue, None, None, c.fy0_ebit, None)] + [
+        (f"FY+{k}", e.fiscal_year_end, e.revenue, e.revenue_low, e.revenue_high, e.ebit, e.analysts_revenue)
+        for k, e in enumerate(c.estimates, start=1)]
+    first = 5
+    for i, (label, end, rev, lo, hi, ebit, n) in enumerate(rows):
+        r = first + i
+        ws.cell(row=r, column=1, value=label)
+        ws.cell(row=r, column=2, value=end)
+        for col, v in ((3, rev), (4, lo), (5, hi), (7, ebit)):
+            if v is not None:
+                cell = ws.cell(row=r, column=col, value=_m(v))
+                cell.number_format, cell.font = FMT_USD, INPUT_FONT
+        if i > 0:
+            ws.cell(row=r, column=6, value=f"=C{r}/C{r - 1}-1").number_format = FMT_PCT
+        if ebit is not None:
+            ws.cell(row=r, column=8, value=f"=G{r}/C{r}").number_format = FMT_PCT
+        if n is not None:
+            ws.cell(row=r, column=9, value=n)
+    last = first + len(rows) - 1
+    n_years = len(c.estimates)
+    wb.defined_names["Cons_rev_FY0"] = DefinedName("Cons_rev_FY0", attr_text=f"'Consensus'!$C${first}")
+    r = last + 2
+    ws.cell(row=r, column=1, value="Drivers").font = SECTION_FONT
+    d = c.dcf_drivers()
+    m_row = first + d["margin_year"] if d["margin_year"] else None
+    items = [
+        ("Revenue growth, next year", f"=C{first + 1}/C{first}-1", "Cons_g1"),
+        (f"Revenue CAGR, {n_years} years", f"=(C{last}/C{first})^(1/{n_years})-1", "Cons_CAGR"),
+    ]
+    if n_years >= 2:
+        items.append(("Implied CAGR, years 2-5", f"=((1+Cons_CAGR)^{n_years}/(1+Cons_g1))^(1/{n_years - 1})-1",
+                      "Cons_g_2_5"))
+    if m_row:
+        items.append((f"Operating margin, FY+{d['margin_year']}", f"=G{m_row}/C{m_row}", "Cons_margin"))
+    if c.street_fy0 is not None and c.street_fy0.ebit is not None and c.fy0_ebit:
+        r_in = r + len(items) + 1
+        items.append(("Street EBIT vs GAAP operating income, FY0", f"=Street_EBIT_FY0/G{first}-1", "Cons_gap"))
+        if m_row:
+            items.append(("Operating margin on a GAAP basis", "=Cons_margin/(1+Cons_gap)", "Cons_margin_GAAP"))
+    else:
+        r_in = None
+    for k, (label, formula, name) in enumerate(items, start=1):
+        ws.cell(row=r + k, column=1, value=label)
+        cell = ws.cell(row=r + k, column=3, value=formula)
+        cell.number_format = FMT_PCT
+        _text(ws, r + k, 4, formula)
+        wb.defined_names[name] = DefinedName(name, attr_text=f"'Consensus'!$C${r + k}")
+    if r_in is not None:
+        rr = r + len(items) + 2
+        ws.cell(row=rr, column=1, value="Street EBIT estimate for FY0 ($M)")
+        cell = ws.cell(row=rr, column=3, value=_m(c.street_fy0.ebit))
+        cell.number_format, cell.font = FMT_USD, INPUT_FONT
+        wb.defined_names["Street_EBIT_FY0"] = DefinedName("Street_EBIT_FY0", attr_text=f"'Consensus'!$C${rr}")
+    rr = r + len(items) + 4
+    for k, note in enumerate(c.notes):
+        _text(ws, rr + k, 1, note)
