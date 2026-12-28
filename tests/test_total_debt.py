@@ -220,3 +220,45 @@ def test_purchases_of_investments_prefers_marketable_securities_over_afs_note_fi
     monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: facts)
     df = sec_edgar.build_statement("0000000000", "Cash Flow Statement", n_periods=1, period_type="annual")
     assert df.loc["Purchases of investments", end] == 54_770 * M
+
+
+# ---------------------------------------------------------------------------
+# v1.25: Total debt incl. operating leases
+# ---------------------------------------------------------------------------
+
+def _row(df, label, end: str = END):
+    value = df.loc[label, end]
+    return None if value != value else value / M
+
+
+def test_total_debt_incl_operating_leases_prefers_the_total_tag(monkeypatch):
+    # MSFT shape: the total ($27,546M) is tagged, the current part isn't --
+    # current + non-current alone would miss ~$5.8B.
+    df = _balance_sheet(
+        monkeypatch,
+        {"LongTermDebtCurrent": 4_391, "LongTermDebtNoncurrent": 31_090, "FinanceLeaseLiability": 70_973,
+         "OperatingLeaseLiability": 27_546, "OperatingLeaseLiabilityNoncurrent": 21_700},
+    )
+    assert _row(df, "Operating lease liabilities, total") == 27_546
+    assert _row(df, "Total debt incl. operating leases") == 4_391 + 31_090 + 70_973 + 27_546
+    assert _total_debt(df) == 4_391 + 31_090 + 70_973  # Total debt itself unchanged
+
+
+def test_operating_lease_total_falls_back_to_current_plus_noncurrent(monkeypatch):
+    df = _balance_sheet(
+        monkeypatch,
+        {"LongTermDebtNoncurrent": 100, "OperatingLeaseLiabilityCurrent": 5, "OperatingLeaseLiabilityNoncurrent": 20},
+    )
+    assert _row(df, "Operating lease liabilities, total") == 25
+    assert _row(df, "Total debt incl. operating leases") == 125
+
+
+def test_total_debt_incl_operating_leases_needs_debt_and_tolerates_no_leases(monkeypatch):
+    df = _balance_sheet(monkeypatch, {"LongTermDebtNoncurrent": 100})
+    assert _row(df, "Total debt incl. operating leases") == 100
+    df = _balance_sheet(monkeypatch, {"OperatingLeaseLiability": 50})
+    assert _row(df, "Total debt incl. operating leases") is None
+
+
+def test_leverage_preset_shows_the_new_row():
+    assert "Total debt incl. operating leases" in sec_edgar.PRESETS_BY_LABEL["Leverage Mode"].fields

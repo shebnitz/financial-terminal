@@ -512,6 +512,20 @@ STATEMENTS: dict[str, list[LineItem]] = {
             "instant",
             category="Liabilities",
         ),
+        LineItem(
+            # v1.25: the balance-sheet operating lease liability, for "Total
+            # debt incl. operating leases". The total tag comes first: MSFT
+            # tags it ($27,5xxM at 2026-09-30) but files its current portion
+            # inside other current liabilities, so current + non-current
+            # alone ($21.7B) would understate it.
+            "Operating lease liabilities, total",
+            ["OperatingLeaseLiability"],
+            "instant",
+            fallback=lambda r: _safe_add(
+                r.get("Operating lease liabilities, current"), r.get("Operating lease liabilities, non-current")
+            ),
+            category="Liabilities",
+        ),
         # Tier 6a (v1.16): finance leases are already interest-bearing,
         # on-balance-sheet debt under their own accounting treatment, so they
         # belong in Total debt (charter v1.9). Most companies put them inside
@@ -1077,6 +1091,16 @@ DERIVED_METRICS: dict[str, list[DerivedMetric]] = {
             category="Leverage & liquidity",
         ),
         DerivedMetric(
+            # v1.25: Total debt + the balance-sheet operating lease liability
+            # (ASC 842) -- the lease-adjusted debt valuations use. Blank when
+            # Total debt is blank. The Valuation tab capitalizes operating
+            # leases separately, as the PV of the payment schedule at Kd.
+            "Total debt incl. operating leases",
+            lambda r: (None if r.get("Total debt") is None
+                       else _safe_add(r.get("Total debt"), r.get("Operating lease liabilities, total"))),
+            category="Leverage & liquidity",
+        ),
+        DerivedMetric(
             "LT (non-current) liabilities",
             lambda r: _safe_sub(r.get("Total liabilities"), r.get("Total current liabilities")),
             category="Leverage & liquidity",
@@ -1199,6 +1223,7 @@ PRESETS: list[Preset] = [
             "Total assets",
             "Total liabilities",
             "Total debt",
+            "Total debt incl. operating leases",
             "Total stockholders' equity",
             "Debt / equity",
             "Cash and cash equivalents",

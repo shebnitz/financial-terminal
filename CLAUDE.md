@@ -9,7 +9,7 @@ and keep *this* file updated with every future change, the same discipline the o
 followed.
 
 Last synced from the Claude Docs charter (`520a4d43-dd8d-4fb6-a0fb-3c3b090418e4`) at **v1.15
-(2026-12-20)**; maintained directly in this file since then (current: **v1.24, 2026-12-28**). If you change scope, ship a tier, fix a bug, or make a decision worth
+(2026-12-20)**; maintained directly in this file since then (current: **v1.25, 2026-12-28**). If you change scope, ship a tier, fix a bug, or make a decision worth
 remembering, update this file in the same commit/session — don't let it drift the way a
 second source of truth always eventually does.
 
@@ -64,7 +64,7 @@ being deleted; see Section 9 for the recommendation on what happens to it.
 **Status as of this charter:** the first working slice is built and running — `sec_edgar.py`
 looks up any ticker's CIK, fetches its XBRL company facts, and builds a table for one of the
 three statements; `app.py` is the Streamlit GUI on top of it (ticker box, statement picker,
-CSV export); an offline test suite (3 tests, at charter-creation time — now 298) verifies the
+CSV export); an offline test suite (3 tests, at charter-creation time — now 302) verifies the
 trickier parsing logic without touching the network. The owner has it running end-to-end and is
 partway through setting up Git/GitHub.
 
@@ -149,6 +149,7 @@ Section 4.
 | **Total current liabilities** | `LiabilitiesCurrent` | Built |
 | Long-term debt | `LongTermDebtNoncurrent`, `LongTermDebtAndCapitalLeaseObligations`, `LongTermNotesAndLoans`, `LongTermNotesPayable` (all three v1.16), `LongTermDebt` | Built |
 | Operating lease liabilities, non-current | `OperatingLeaseLiabilityNoncurrent` | New |
+| Operating lease liabilities, total | `OperatingLeaseLiability`; else current + non-current | **v1.25** |
 | Finance lease liabilities, current | `FinanceLeaseLiabilityCurrent` | **v1.16** |
 | Finance lease liabilities, non-current | `FinanceLeaseLiabilityNoncurrent` | **v1.16** |
 | Finance lease liabilities, total | `FinanceLeaseLiability`; else current + non-current | **v1.16** |
@@ -218,6 +219,7 @@ Section 4.
 | Net margin % | Net income / Total revenue |
 | Free cash flow | Net cash from operating activities − Capital expenditures |
 | **Total debt** | Short-term borrowings + Long-term debt, current portion + Long-term debt + Finance lease liabilities — tag-aware, see note below (v1.16) |
+| **Total debt incl. operating leases** | Total debt + Operating lease liabilities, total (v1.25; blank when Total debt is blank) |
 | Debt / equity | Total debt / Total stockholders' equity |
 | Current ratio | Total current assets / Total current liabilities |
 | LT (non-current) liabilities | `LiabilitiesNoncurrent` tag when reported; else Total liabilities − Total current liabilities |
@@ -254,7 +256,7 @@ flat multiselect) plus five named presets:
 | Full | Every field in Section 1.3 |
 | Free Cash Flow Mode | Total revenue, Net income, Net cash from operating activities, Capital expenditures, Free cash flow |
 | Profitability Mode | Total revenue, Gross profit, Gross margin %, Operating income, Operating margin %, Net income, Net margin %, EPS diluted |
-| Leverage Mode | Total assets, Total liabilities, Total debt, Total stockholders' equity, Debt/equity, Cash and cash equivalents |
+| Leverage Mode | Total assets, Total liabilities, Total debt, Total debt incl. operating leases (v1.25), Total stockholders' equity, Debt/equity, Cash and cash equivalents |
 
 Preset composition was confirmed as-is (2026-09-20) — see Section 1.9 for that decision
 record. The `Preset` structure (a small `dataclass`, matching `LineItem`'s style) lives in
@@ -863,6 +865,18 @@ decision gets made:
   $557 → $471 vs $142; all four workbooks recalculated in LibreOffice match the app exactly. 14
   new offline tests (`tests/test_consensus.py`, incl. AppTest runs and a LibreOffice
   recalculation); 298 passing.
+- **v1.25** (2026-12-28) — **Total debt incl. operating leases**, at the owner's request (Total
+  debt is mainly used for valuations). Finance leases were already in Total debt (since v1.16);
+  operating leases weren't. New balance-sheet line **Operating lease liabilities, total**
+  (`OperatingLeaseLiability`, else current + non-current — MSFT tags the total, $27.5B, but files
+  its current portion inside other current liabilities, so the split alone gives $21.7B) and a
+  new derived row **Total debt incl. operating leases** = Total debt + that liability, in the
+  Leverage Mode preset. Total debt itself, and everything built on it (Valuation, WACC, DCF,
+  Comparables EV), is unchanged — the Valuation tab already capitalizes operating leases its own
+  way (PV of the payment schedule at Kd, toggle on by default). Live (latest quarter): MSFT
+  $106.5B → $133.9B; AMZN $194.8B → $295.1B; ORCL $145.4B → $187.9B; GOOGL $129.8B → $150.3B;
+  AAPL $81.6B → $94.5B; T $159.6B → $178.1B. 4 new offline tests (`tests/test_total_debt.py`);
+  302 passing.
 - **v1.19.1** (2026-12-27) — the desktop launcher now pulls the latest `main` and installs any
   new requirements before starting the app, so a merged PR is one double-click away from being
   tested. No app code changed.
@@ -871,7 +885,7 @@ decision gets made:
 
 ## 2. Current State: What's Built
 
-As of 2026-12-28 (v1.24), in this repo:
+As of 2026-12-28 (v1.25), in this repo:
 
 - **`sec_edgar.py`** (77,598 bytes) — the data layer. `STATEMENTS` tag map covering all three
   statements per Section 1.3 above, `build_statement()` with the first-tag-wins fallback
@@ -909,7 +923,7 @@ As of 2026-12-28 (v1.24), in this repo:
   Tag Coverage work, not a numbered Tier) for checking whether a given ticker's real SEC filing
   data actually populates every field the app expects, surfacing gaps before the owner finds them
   by hand.
-- **`tests/`** — 298 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_beta.py`, `test_excel_export.py`, `test_damodaran_industry.py`, `test_dcf.py`, `test_consensus.py`, `test_app.py`,
+- **`tests/`** — 302 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_beta.py`, `test_excel_export.py`, `test_damodaran_industry.py`, `test_dcf.py`, `test_consensus.py`, `test_app.py`,
   `test_app_comparables.py`, `test_comparables.py`, `test_concurrent_comparables.py`,
   `test_coverage_check.py`, `test_dollar_units.py`, `test_error_handling.py`,
   `test_growth_chart.py`, `test_period_type.py`, `test_trend_chart.py`, `test_ttm_column.py`.
@@ -990,6 +1004,11 @@ Keep this section honest and current — it's the "don't assume, check here firs
   them — a small (~1–2%) seasonal step, not fabricated over. (3) KO reports commercial paper
   and other short-term borrowings separately; first-tag-wins keeps only commercial paper.
   (4) Ford's (F) balance-sheet debt uses company-specific tags (no standard data after 2020).
+  (5) Total debt incl. operating leases (v1.25) has the same kind of quarterly gaps: KO tags
+  operating leases only at fiscal year-end (its quarterly row = Total debt alone), and T tags
+  only the non-current part in quarters (~$3.6B of current missing). Shown as tagged, never
+  carried forward. The balance-sheet liability also differs from the Valuation tab's
+  capitalized-lease PV, which discounts the 10-K payment schedule at the Cost of Debt.
 - **Investing-activities gaps (found v1.16, not yet fixed):** META Maturities/sales of
   investments is blank (and its FY2025 Q4 Purchases can't be derived — the annual figure and
   the 9-month cumulative sit under different tags); NVDA and ORCL have blank quarters in
@@ -1078,8 +1097,8 @@ Replaces Section 1.10 items 3 and 5 for Claude Code work; everything else in 1.1
    opens a PR — without stopping for step-by-step approval.
 3. **The owner merges every PR.** Claude never pushes to or merges into `main`. Each merged PR is
    the owner's checkpoint.
-4. **Every new function gets an offline test before "done."** The suite only grows (298 at
-   v1.24).
+4. **Every new function gets an offline test before "done."** The suite only grows (302 at
+   v1.25).
 5. **PR summaries instead of teaching guides.** Each PR states what changed, why, the visible
    effect on numbers, and what live-data checks ran. A narrated `TIERx_GUIDE.md` only when the
    owner asks for one.
