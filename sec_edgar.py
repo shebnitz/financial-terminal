@@ -568,7 +568,15 @@ STATEMENTS: dict[str, list[LineItem]] = {
         LineItem(
             "Retained earnings", ["RetainedEarningsAccumulatedDeficit"], "instant", category="Equity"
         ),
-        LineItem("Total stockholders' equity", ["StockholdersEquity"], "instant", category="Equity"),
+        # Fallback (v1.21): some companies (T) tag only equity INCLUDING
+        # noncontrolling interests, never plain StockholdersEquity -- without
+        # it their equity row (and Debt/equity, EVA) was blank.
+        LineItem(
+            "Total stockholders' equity",
+            ["StockholdersEquity", "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"],
+            "instant",
+            category="Equity",
+        ),
         LineItem(
             "Total liabilities and equity",
             ["LiabilitiesAndStockholdersEquity"],

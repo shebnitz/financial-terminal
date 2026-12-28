@@ -9,7 +9,7 @@ and keep *this* file updated with every future change, the same discipline the o
 followed.
 
 Last synced from the Claude Docs charter (`520a4d43-dd8d-4fb6-a0fb-3c3b090418e4`) at **v1.15
-(2026-12-20)**; maintained directly in this file since then (current: **v1.20, 2026-12-27**). If you change scope, ship a tier, fix a bug, or make a decision worth
+(2026-12-20)**; maintained directly in this file since then (current: **v1.21, 2026-12-28**). If you change scope, ship a tier, fix a bug, or make a decision worth
 remembering, update this file in the same commit/session — don't let it drift the way a
 second source of truth always eventually does.
 
@@ -64,7 +64,7 @@ being deleted; see Section 9 for the recommendation on what happens to it.
 **Status as of this charter:** the first working slice is built and running — `sec_edgar.py`
 looks up any ticker's CIK, fetches its XBRL company facts, and builds a table for one of the
 three statements; `app.py` is the Streamlit GUI on top of it (ticker box, statement picker,
-CSV export); an offline test suite (3 tests, at charter-creation time — now 229) verifies the
+CSV export); an offline test suite (3 tests, at charter-creation time — now 239) verifies the
 trickier parsing logic without touching the network. The owner has it running end-to-end and is
 partway through setting up Git/GitHub.
 
@@ -100,6 +100,14 @@ as a field-by-field spec rather than a narrative.)
    VS Code today. His GitHub repo is already public, which is the one prerequisite for free
    deployment via Streamlit Community Cloud later — so this constraint can change (Section
    1.9), though there's no active plan to deploy yet.
+5. **Show your work — a finance teaching tool (added v1.21, the owner's words, 2026-12-28).**
+   The app teaches finance (curriculum parallels: CFA, NYU Stern / Damodaran) and Bloomberg
+   terminal standards, so the best answer isn't enough: every figure must be laid out so its
+   components can be seen and its path traced — formula, inputs, source, as-of date. Use the
+   most standard sources (SEC first) and standard definitions, named as such (e.g. Bloomberg's
+   EVA = EBIT(1−t) − WACC × (TE + LTD)). Show uncertainty (beta's R², analyst counts). And
+   make every value usable in third-party tools — the owner's own DCF workbooks: copy/paste
+   individual cells, CSV, and Excel exports built from **live formulas**, not pasted values.
 
 > **Note for whoever builds next:** principle 3 ("learning-first, code gets written and
 > explained, not just handed over") is the one principle in direct tension with the owner's stated
@@ -150,7 +158,7 @@ Section 4.
 | Common stock & additional paid-in capital | `AdditionalPaidInCapital` | New |
 | Accumulated other comprehensive income (loss) | `AccumulatedOtherComprehensiveIncomeLossNetOfTax` | New |
 | Retained earnings | `RetainedEarningsAccumulatedDeficit` | New |
-| **Total stockholders' equity** | `StockholdersEquity` | Built |
+| **Total stockholders' equity** | `StockholdersEquity`, `StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest` (v1.21, T) | Built |
 | **Total liabilities and equity** | `LiabilitiesAndStockholdersEquity` | Built |
 
 #### Income Statement
@@ -755,6 +763,25 @@ decision gets made:
   NVDA 16.06% → 13.72% / 15.94% → 13.62% (β 1.88); ORCL 13.52% → 12.18% / 10.67% → 9.74%
   (β 1.55). New allowed host in the cloud environment: `query1.finance.yahoo.com`. 27 new
   offline tests (`tests/test_beta.py`); 229 passing.
+- **v1.21** (2026-12-28) — **Tier 9a, "show your work"** (plan approved by the owner 2026-12-28,
+  see Section 3). Records guiding principle 5 (Section 1.2). Adds **Economic Value Added**
+  (Bloomberg-style: NOPAT = TTM EBIT × (1 − marginal t); invested capital = book equity + book
+  Total debt incl. finance leases; ROIC, ROIC − WACC, EVA) to `valuation.py` and the Valuation
+  tab. Adds `excel_export.py`: the whole Valuation calculation as an .xlsx of **live formulas**
+  — named cells (`=rf+Beta*(ERP+CRP)`, `=We*Ke+Wd*Kd*(1-Tax)`), blue inputs with sources, the
+  beta regression re-run by Excel (SLOPE / RSQ / LINEST), the debt maturity schedule priced year
+  by year (Plan A) or the level-coupon formula (Plan B), the operating lease PV, the credit
+  spread matrix, and notes. Verified by recalculating exported workbooks in LibreOffice: MSFT,
+  KO, NVDA (Plan B), AAPL (no interest tagged), ORCL, T and IBM all reproduce the app's numbers
+  exactly. Live: MSFT ROIC 21.2% / EVA $66.9B; NVDA 60.0% / $138.6B; AAPL 61.2% / $99.7B; KO
+  14.6% / $5.9B; IBM 9.4% / $1.2B; T 6.3% / $1.2B; ORCL 8.5% / −$2.8B (ROIC below WACC).
+  **Also fixes** a blank equity row for T: it never tags `StockholdersEquity`, only equity
+  including noncontrolling interests — now a fallback tag, which also fills T's Debt/equity.
+  New dependency `openpyxl` (the launcher installs it). The owner's Koyfin plan can't export
+  estimate values, and a shared Koyfin link isn't readable here (host not allowed, JS app) —
+  so 9d adds manual consensus entry. 10 new offline tests (`tests/test_excel_export.py`,
+  including a LibreOffice recalculation test, skipped where LibreOffice isn't installed);
+  239 passing.
 - **v1.19.1** (2026-12-27) — the desktop launcher now pulls the latest `main` and installs any
   new requirements before starting the app, so a merged PR is one double-click away from being
   tested. No app code changed.
@@ -763,7 +790,7 @@ decision gets made:
 
 ## 2. Current State: What's Built
 
-As of 2026-12-27 (v1.20), in this repo:
+As of 2026-12-28 (v1.21), in this repo:
 
 - **`sec_edgar.py`** (77,598 bytes) — the data layer. `STATEMENTS` tag map covering all three
   statements per Section 1.3 above, `build_statement()` with the first-tag-wins fallback
@@ -783,6 +810,8 @@ As of 2026-12-27 (v1.20), in this repo:
   WACC. No Streamlit imports; `python valuation.py MSFT` prints the build-up.
 - **`beta.py`** (v1.20) — our own regression beta from Yahoo Finance prices (raw, Blume-adjusted,
   R², standard error). No Streamlit imports; `python beta.py KO T` prints estimates.
+- **`excel_export.py`** (v1.21) — the Valuation tab's calculation as an Excel workbook of live,
+  named formulas (WACC, EVA, beta regression, debt schedule, leases, credit spreads).
 - **`damodaran_snapshot.py`** (v1.19) — built-in fallback copies of Damodaran's implied ERP and
   country risk table, used only when his site can't be reached.
 - **`config.py`** (1,409 bytes) — reads SEC contact info from `.env`.
@@ -790,7 +819,7 @@ As of 2026-12-27 (v1.20), in this repo:
   Tag Coverage work, not a numbered Tier) for checking whether a given ticker's real SEC filing
   data actually populates every field the app expects, surfacing gaps before the owner finds them
   by hand.
-- **`tests/`** — 229 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_beta.py`, `test_app.py`,
+- **`tests/`** — 239 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_beta.py`, `test_excel_export.py`, `test_app.py`,
   `test_app_comparables.py`, `test_comparables.py`, `test_concurrent_comparables.py`,
   `test_coverage_check.py`, `test_dollar_units.py`, `test_error_handling.py`,
   `test_growth_chart.py`, `test_period_type.py`, `test_trend_chart.py`, `test_ttm_column.py`.
@@ -798,7 +827,7 @@ As of 2026-12-27 (v1.20), in this repo:
   gap found and fixed so far (Parts 1/1b/1c), plus the `coverage_check.py` tool itself (Part 2)
   and a shipping-process walkthrough for each round of fixes (Parts 4/4b/4c).
 - **`requirements.txt`** — `streamlit>=1.38`, `pandas>=2.2`, `requests>=2.32`,
-  `python-dotenv>=1.0`, `pytest>=8.0`, `finvizfinance>=1.5`.
+  `python-dotenv>=1.0`, `pytest>=8.0`, `finvizfinance>=1.5`, `openpyxl>=3.1` (v1.21).
 - **`.env.example`** / **`.env`** — SEC fair-access contact info (name + email, not a secret,
   not an API key). `.env` is gitignored.
 - **`.gitignore`** — excludes virtualenvs, `__pycache__`, `.cache/` (the SEC response cache),
@@ -827,10 +856,29 @@ against the live repo on 2026-12-26).
 
 In priority order (re-confirmed by the owner 2026-12-27):
 
-1. **Next tier — the owner's call.** Tier 6 (6a–6e) shipped through v1.20. Candidates: the
-   Tier 6 stretch items (per-tranche coupons, purchase commitments); Damodaran's industry
-   betas as an extra comparison row (the owner prefers company-specific betas, so not as the
-   default); or the items below.
+1. **Tier 9 — DCF & Street alignment** (order approved by the owner 2026-12-28; one PR each):
+   - [x] **9a — Show your work (v1.21):** principle 5, EVA, live-formula Excel export.
+   - [ ] **9b — Damodaran industry data:** his free industry datasets (operating margin,
+     sales-to-capital, ROIC, revenue growth, industry betas) mapped by his company-to-industry
+     list; shown as the "Industry" comparison column and an extra beta comparison row (not the
+     default beta — the owner prefers company-specific).
+   - [ ] **9c — DCF tab:** a replica of Damodaran's FCFF valuation model (his "Base year and
+     comparison / growth / profitability / growth-efficiency / risk story" layout): base year
+     from SEC TTM, 10-year revenue / margin / reinvestment (Δrevenue ÷ sales-to-capital) path,
+     cost of capital from Tier 6 gliding to a mature rate in years 6–10, terminal value with
+     reinvestment = g ÷ RONIC, probability of failure, debt / cash / minority interests /
+     non-operating assets / options, value per share; every input prefilled and overridable,
+     story text boxes, the full year-by-year table, Excel export with live formulas.
+   - [ ] **9d — Consensus layer:** analyst estimates of financial drivers (not buy/sell/hold):
+     revenue growth, 5-year revenue CAGR = (Rev FY+5 ÷ Rev FY0)^(1/5) − 1, operating margin at
+     t+5 = EBIT FY+5 ÷ Rev FY+5, each with source, date, analyst count and low/high range.
+     Sources: **manual entry** (the owner keys in Koyfin's values — Koyfin can't export them),
+     Financial Modeling Prep (owner OK'd a free API key, via the credential store — confirm the
+     estimates endpoint is on the free tier), Yahoo (FY0/FY+1 only), Finviz's EPS next 5Y.
+     Checks: Street EBIT/EPS are usually non-GAAP vs SEC's GAAP (show both), and fiscal-year
+     alignment (MU's year ends in August). Dated snapshots to chart estimate revisions.
+   Other candidates after Tier 9: the Tier 6 stretch items (per-tranche coupons, purchase
+   commitments), or the items below.
 2. **Frontend-stack decision (Section 1.11, open question 1)** — decide before item 4's
    multipage restructure. Not blocking Tier 6, which is mostly data layer.
 3. **The shared Quarterly/TTM period-mode toggle** for Comparables Analysis (Section 1.5/Tier 3
@@ -909,8 +957,8 @@ Replaces Section 1.10 items 3 and 5 for Claude Code work; everything else in 1.1
    opens a PR — without stopping for step-by-step approval.
 3. **The owner merges every PR.** Claude never pushes to or merges into `main`. Each merged PR is
    the owner's checkpoint.
-4. **Every new function gets an offline test before "done."** The suite only grows (229 at
-   v1.20).
+4. **Every new function gets an offline test before "done."** The suite only grows (239 at
+   v1.21).
 5. **PR summaries instead of teaching guides.** Each PR states what changed, why, the visible
    effect on numbers, and what live-data checks ran. A narrated `TIERx_GUIDE.md` only when the
    owner asks for one.
@@ -972,6 +1020,7 @@ Financial Terminal/
 ├── fred_data.py                  <- FRED rates/spreads for the Valuation Engine (v1.17)
 ├── valuation.py                  <- Cost of Debt (v1.18), Cost of Equity + WACC (v1.19)
 ├── beta.py                       <- our own regression beta from Yahoo prices (v1.20)
+├── excel_export.py               <- live-formula Excel export of the Valuation tab (v1.21)
 ├── damodaran_snapshot.py         <- fallback copies of Damodaran's ERP / country tables (v1.19)
 ├── coverage_check.py             <- tag-coverage diagnostic tool
 ├── app.py                         <- the Streamlit GUI
@@ -992,7 +1041,8 @@ Financial Terminal/
     ├── test_fred_data.py
     ├── test_valuation.py
     ├── test_wacc.py
-    └── test_beta.py
+    ├── test_beta.py
+    └── test_excel_export.py
 ```
 
 (Also present, not part of the app itself: `Financial Terminal Project Charter & Framework

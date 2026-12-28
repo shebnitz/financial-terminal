@@ -496,6 +496,11 @@ class CostOfDebt:
     operating_lease_pv: float | None
     operating_lease_schedule: PaymentSchedule | None
     notes: list[str] = field(default_factory=list)
+    # Book equity at the same balance sheet date -- for EVA's invested capital.
+    book_equity: float | None = None
+    # The operating lease liability reported at the lease schedule's 10-K
+    # date (the denominator of the PV scaling), for the Excel export.
+    operating_lease_liability_at_schedule: float | None = None
 
     @property
     def market_value_of_debt_with_operating_leases(self) -> float | None:
@@ -613,6 +618,7 @@ def build_cost_of_debt(
     lease_schedule = operating_lease_schedule(facts)
     lease_reported = _reported_operating_lease_liability(facts, bs_date) if bs_date else None
     lease_pv = None
+    liability_then = None
     if lease_schedule:
         pv_then = present_value(lease_schedule.annual_amounts(), kd)
         liability_then = _reported_operating_lease_liability(facts, lease_schedule.as_of)
@@ -658,6 +664,8 @@ def build_cost_of_debt(
         operating_lease_pv=lease_pv,
         operating_lease_schedule=lease_schedule,
         notes=notes,
+        book_equity=_value(balance_df, "Total stockholders' equity", col),
+        operating_lease_liability_at_schedule=liability_then,
     )
 
 
@@ -837,6 +845,26 @@ def weighted_average_cost_of_capital(
     return equity_value / total * cost_of_equity_ + debt_value / total * pre_tax_cost_of_debt * (1 - tax_rate)
 
 
+def economic_value_added(
+    ebit: float | None, tax_rate: float, book_equity: float | None, book_debt: float | None, wacc: float
+) -> tuple[float | None, float | None, float | None, float | None]:
+    """(NOPAT, invested capital, ROIC, EVA). EVA = NOPAT - WACC x invested
+    capital, the Bloomberg EVA definition the owner uses: EBIT(1-t) - WACC x
+    (total equity + debt). Book values at the latest balance sheet; debt is
+    the app's Total debt (all interest-bearing debt, incl. finance leases).
+    Invested capital that isn't positive (heavy buybacks can push book
+    equity negative) leaves ROIC and EVA blank rather than meaningless."""
+    if ebit is None:
+        return None, None, None, None
+    nopat = ebit * (1 - tax_rate)
+    if book_equity is None:
+        return nopat, None, None, None
+    invested = book_equity + (book_debt or 0.0)
+    if invested <= 0:
+        return nopat, None, None, None
+    return nopat, invested, nopat / invested, nopat - wacc * invested
+
+
 @dataclass
 class Wacc:
     ticker: str
@@ -872,6 +900,13 @@ class Wacc:
     wacc: float
     credit_matrix: pd.DataFrame
     notes: list[str] = field(default_factory=list)
+    # Economic Value Added (Bloomberg-style): EVA = NOPAT - WACC x invested
+    # capital, with NOPAT = TTM EBIT x (1 - t) and invested capital = book
+    # equity + book debt (incl. finance leases) at the latest balance sheet.
+    nopat: float | None = None
+    invested_capital: float | None = None
+    roic: float | None = None
+    eva: float | None = None
 
     def build_up(self) -> pd.DataFrame:
         """The whole calculation, one row per input, for the Valuation tab
@@ -907,6 +942,17 @@ class Wacc:
             ("Capital structure", "Equity weight E/(D+E)", self.equity_weight, "rate", ""),
             ("Capital structure", "Debt weight D/(D+E)", self.debt_weight, "rate", ""),
             ("WACC", "WACC", self.wacc, "rate", "E/(D+E) x Ke + D/(D+E) x Kd x (1 - t)"),
+            ("Economic Value Added", "EBIT (TTM)", d.ebit_ttm, "dollar", "SEC EDGAR, trailing four quarters"),
+            ("Economic Value Added", "NOPAT = EBIT x (1 - t)", self.nopat, "dollar", "marginal tax rate above"),
+            ("Economic Value Added", "Book equity", d.book_equity, "dollar", f"SEC EDGAR, {d.balance_sheet_date}"),
+            ("Economic Value Added", "Book debt (incl. finance leases)", d.book_total_debt, "dollar",
+             f"SEC EDGAR, {d.balance_sheet_date}"),
+            ("Economic Value Added", "Invested capital = equity + debt", self.invested_capital, "dollar", "book values"),
+            ("Economic Value Added", "ROIC = NOPAT / invested capital", self.roic, "rate", ""),
+            ("Economic Value Added", "ROIC - WACC (spread)", None if self.roic is None else self.roic - self.wacc,
+             "rate", ""),
+            ("Economic Value Added", "EVA = NOPAT - WACC x invested capital", self.eva, "dollar",
+             "= (ROIC - WACC) x invested capital"),
         ]
         return pd.DataFrame(rows, columns=["Section", "Item", "Value", "Format", "Source"])
 
@@ -1034,6 +1080,12 @@ def build_wacc(
     wacc = weighted_average_cost_of_capital(market_cap, debt_value, ke, debt.pre_tax_cost_of_debt, tax_rate)
     total = market_cap + debt_value
 
+    nopat, invested, roic, eva = economic_value_added(
+        debt.ebit_ttm, tax_rate, debt.book_equity, debt.book_total_debt, wacc
+    )
+    if debt.ebit_ttm is not None and invested is None:
+        notes.append("EVA not computed: book equity plus debt isn't positive (or wasn't found).")
+
     oas_table = fred_data.credit_spreads()
     matrix = credit_spread_matrix(debt.risk_free, oas_table, get_damodaran_ratings(), default_spread_rel)
 
@@ -1067,6 +1119,10 @@ def build_wacc(
         debt_weight=debt_value / total,
         wacc=wacc,
         credit_matrix=matrix,
+        nopat=nopat,
+        invested_capital=invested,
+        roic=roic,
+        eva=eva,
         notes=notes,
     )
 

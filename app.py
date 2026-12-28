@@ -20,6 +20,7 @@ import pandas as pd
 import streamlit as st
 
 import beta as beta_mod
+import excel_export
 import fred_data
 import sec_edgar
 import valuation
@@ -637,6 +638,16 @@ with tab_valuation:
         m[2].metric("After-tax cost of debt", f"{result.after_tax_cost_of_debt:.2%}")
         m[3].metric("WACC", f"{result.wacc:.2%}")
 
+        def _musd(v):
+            return "—" if v is None else f"${v / 1e6:,.0f}M"
+
+        e = st.columns(4)
+        e[0].metric("NOPAT = EBIT × (1 − t)", _musd(result.nopat), help="TTM EBIT from SEC × (1 − marginal tax rate)")
+        e[1].metric("Invested capital", _musd(result.invested_capital), help="Book equity + book debt (incl. finance leases)")
+        e[2].metric("ROIC", "—" if result.roic is None else f"{result.roic:.2%}",
+                    delta=None if result.roic is None else f"{result.roic - result.wacc:+.2%} vs WACC")
+        e[3].metric("EVA", _musd(result.eva), help="Economic Value Added = NOPAT − WACC × invested capital (Bloomberg)")
+
         for note in result.notes:
             st.warning(note)
 
@@ -660,7 +671,19 @@ with tab_valuation:
                        f"{_format_valuation_value('multiple', result.debt.interest_coverage)} interest coverage.")
             st.dataframe(matrix, use_container_width=True)
 
-        st.download_button(
+        st.caption(
+            "Tip: select cells in any table above and press Ctrl+C to paste them into Excel. "
+            "The Excel export rebuilds every figure as a live formula you can trace."
+        )
+        dl = st.columns(2)
+        dl[0].download_button(
+            label="Export to Excel (live formulas)",
+            data=excel_export.build_valuation_workbook(result),
+            file_name=f"valuation_{result.ticker}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary",
+        )
+        dl[1].download_button(
             label="Export valuation build-up to CSV",
             data=build_up.drop(columns="Format").to_csv(index=False).encode("utf-8"),
             file_name=f"valuation_{result.ticker}.csv",

@@ -44,7 +44,7 @@ import os
 import re
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -250,6 +250,9 @@ class BetaEstimate:
     alpha: float  # per period
     r_squared: float
     std_error: float
+    # The aligned period returns the regression ran on (columns: stock,
+    # market) -- kept so the Excel export can rerun it with SLOPE/RSQ/LINEST.
+    returns: pd.DataFrame | None = field(default=None, repr=False)
 
     @property
     def ci95(self) -> tuple[float, float]:
@@ -296,6 +299,7 @@ def estimate_from_prices(
         alpha=fit["alpha"],
         r_squared=fit["r_squared"],
         std_error=fit["std_error"],
+        returns=returns,
     )
 
 
