@@ -803,7 +803,11 @@ STATEMENTS: dict[str, list[LineItem]] = {
         ),
         LineItem(
             "Capital expenditures",
-            ["PaymentsToAcquirePropertyPlantAndEquipment"],
+            # v1.22: NVDA (since 2020) and T (since 2018) tag capex as
+            # PaymentsToAcquireProductiveAssets ("purchases of property and
+            # equipment and intangible assets"); their capex and Free cash
+            # flow rows were blank before this fallback.
+            ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets"],
             "duration",
             category="Investing activities",
         ),

@@ -285,7 +285,7 @@ def test_weak_regression_is_flagged(fake_inputs):
 def test_unknown_beta_choice_is_rejected(fake_inputs):
     fake_inputs()
     with pytest.raises(valuation.ValuationError, match="Unknown beta choice"):
-        valuation.build_wacc("fake", beta_choice="industry")
+        valuation.build_wacc("fake", beta_choice="sector")
 
 
 def test_beta_comparison_marks_the_beta_used(fake_inputs):

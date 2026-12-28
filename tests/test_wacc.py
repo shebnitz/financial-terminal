@@ -160,7 +160,7 @@ def _fake_debt(**over):
 def fake_inputs(monkeypatch):
     calls = {}
 
-    def install(market=None, debt=None, beta_estimate=None):
+    def install(market=None, debt=None, beta_estimate=None, industry=None):
         market = market or {"Price": 100.0, "Market Cap": 900 * B, "Beta": 1.2}
         monkeypatch.setattr(sec_edgar, "get_market_data", lambda t: market)
 
@@ -179,6 +179,11 @@ def fake_inputs(monkeypatch):
             return debt or _fake_debt()
 
         monkeypatch.setattr(valuation, "build_cost_of_debt", fake_cod)
+        # Damodaran industry data: the built-in snapshot, and no ticker mapping
+        # unless a test names an industry.
+        monkeypatch.setattr(valuation.damodaran_industry, "industry_for_ticker", lambda t: industry)
+        monkeypatch.setattr(valuation.damodaran_industry, "get_industry_table",
+                            valuation.damodaran_industry.snapshot_table)
         monkeypatch.setattr(valuation, "get_damodaran_erp", lambda: valuation.SNAPSHOT_ERP)
         monkeypatch.setattr(valuation, "get_country_risk_table", lambda: valuation.SNAPSHOT_COUNTRIES)
         monkeypatch.setattr(valuation, "get_damodaran_ratings", lambda: valuation.SNAPSHOT_RATINGS)

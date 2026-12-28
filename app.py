@@ -20,6 +20,7 @@ import pandas as pd
 import streamlit as st
 
 import beta as beta_mod
+import damodaran_industry
 import excel_export
 import fred_data
 import sec_edgar
@@ -554,6 +555,12 @@ with tab_valuation:
         val_country = st.selectbox(
             "Country of operations (for country risk)", valuation.country_names(), key="val_country"
         )
+        INDUSTRY_AUTO = "(auto: Damodaran's company list)"
+        val_industry = st.selectbox(
+            "Industry (Damodaran)", [INDUSTRY_AUTO] + damodaran_industry.industry_names(), key="val_industry",
+            help="Aswath Damodaran's industry classification, used for the industry comparison and the "
+                 "bottom-up beta. Auto looks the ticker up in his list of ~6,000 US companies.",
+        )
     with val_cols[1]:
         val_spread = st.radio(
             "Credit spread",
@@ -576,6 +583,7 @@ with tab_valuation:
         "Regression, Blume-adjusted": "adjusted",
         "Regression, raw": "raw",
         "Finviz": "finviz",
+        "Industry bottom-up": "industry",
         "Your own": "override",
     }
     beta_cols = st.columns([2, 1, 1, 1])
@@ -584,7 +592,8 @@ with tab_valuation:
             "Beta used in the cost of equity", list(BETA_CHOICES), horizontal=True, key="val_beta_choice",
             help="Regression = this company's returns vs the S&P 500 Total Return index, from Yahoo Finance "
                  "prices. Blume-adjusted = 0.67 x raw + 0.33 (Bloomberg's adjusted beta), which pulls "
-                 "extreme betas toward 1.",
+                 "extreme betas toward 1. Industry bottom-up = Damodaran's unlevered beta for the industry "
+                 "(cash-corrected), relevered at this company's debt/equity: βu × (1 + (1 − t) × D/E).",
         )
     with beta_cols[1]:
         val_beta_years = st.selectbox("Regression window (years)", list(beta_mod.WINDOW_YEARS),
@@ -623,10 +632,26 @@ with tab_valuation:
                         include_operating_leases=val_leases,
                         firm_type="financial" if val_financial else "nonfinancial",
                         assumed_maturity_years=val_maturity,
+                        industry=None if val_industry == INDUSTRY_AUTO else val_industry,
                     )
                 except (valuation.ValuationError, sec_edgar.SecEdgarError, fred_data.FredError) as e:
                     st.session_state.val_result = None
                     st.error(str(e))
+            st.session_state.val_industry_cmp = None
+            st.session_state.val_industry_error = None
+            res = st.session_state.val_result
+            if res is not None:
+                if res.industry is None:
+                    st.session_state.val_industry_error = (
+                        f"{res.ticker} isn't in Damodaran's US company list (or it couldn't be downloaded); "
+                        "pick an industry above for the industry comparison and bottom-up beta."
+                    )
+                else:
+                    try:
+                        st.session_state.val_industry_cmp = damodaran_industry.build_industry_comparison(
+                            res.ticker, industry=res.industry, wacc=res, industry_source=res.industry_source)
+                    except (damodaran_industry.IndustryDataError, sec_edgar.SecEdgarError) as e:
+                        st.session_state.val_industry_error = str(e)
 
     result = st.session_state.val_result
     if result is not None:
@@ -657,6 +682,31 @@ with tab_valuation:
         betas["Value"] = betas["Value"].map(lambda v: f"{v:.2f}")
         st.dataframe(betas[["Used", "Beta", "Value", "Detail"]], use_container_width=True, hide_index=True)
 
+        cmp_ = st.session_state.get("val_industry_cmp")
+        st.markdown("##### Industry comparison (Damodaran)")
+        if cmp_ is None:
+            if st.session_state.get("val_industry_error"):
+                st.info(st.session_state.val_industry_error)
+        else:
+            firms = cmp_.table.value(cmp_.industry, "firms")
+            st.caption(
+                f"{result.ticker} in **{cmp_.industry}** ({cmp_.industry_source}; "
+                f"{0 if firms is None else int(firms):,} US firms). Damodaran's industry averages as of "
+                f"{cmp_.table.as_of} ({cmp_.table.source}); company figures from SEC EDGAR on his definitions. "
+                "Industry figures aggregate across the industry's firms."
+            )
+            for note in cmp_.notes:
+                st.warning(note)
+            frame = cmp_.frame()
+            shown = frame[["Metric"]].copy()
+            for col in ["Company", "Industry", "Total market"]:
+                shown[col] = [
+                    "—" if pd.isna(v) else f"{v:.2f}x" if k == "multiple" else _format_valuation_value(k, v)
+                    for k, v in zip(frame["Format"], frame[col])
+                ]
+            shown["Company figure"] = frame["Company figure"]
+            st.dataframe(shown, use_container_width=True, hide_index=True, height=36 * (len(shown) + 1) + 4)
+
         st.markdown("##### Build-up")
         build_up = result.build_up()
         display = build_up[["Section", "Item", "Source"]].copy()
@@ -675,10 +725,10 @@ with tab_valuation:
             "Tip: select cells in any table above and press Ctrl+C to paste them into Excel. "
             "The Excel export rebuilds every figure as a live formula you can trace."
         )
-        dl = st.columns(2)
+        dl = st.columns(3)
         dl[0].download_button(
             label="Export to Excel (live formulas)",
-            data=excel_export.build_valuation_workbook(result),
+            data=excel_export.build_valuation_workbook(result, st.session_state.get("val_industry_cmp")),
             file_name=f"valuation_{result.ticker}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             type="primary",
@@ -689,3 +739,10 @@ with tab_valuation:
             file_name=f"valuation_{result.ticker}.csv",
             mime="text/csv",
         )
+        if cmp_ is not None:
+            dl[2].download_button(
+                label="Export industry comparison to CSV",
+                data=cmp_.frame().drop(columns="Format").to_csv(index=False).encode("utf-8"),
+                file_name=f"industry_{result.ticker}.csv",
+                mime="text/csv",
+            )

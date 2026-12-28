@@ -9,7 +9,7 @@ and keep *this* file updated with every future change, the same discipline the o
 followed.
 
 Last synced from the Claude Docs charter (`520a4d43-dd8d-4fb6-a0fb-3c3b090418e4`) at **v1.15
-(2026-12-20)**; maintained directly in this file since then (current: **v1.21, 2026-12-28**). If you change scope, ship a tier, fix a bug, or make a decision worth
+(2026-12-20)**; maintained directly in this file since then (current: **v1.22, 2026-12-28**). If you change scope, ship a tier, fix a bug, or make a decision worth
 remembering, update this file in the same commit/session — don't let it drift the way a
 second source of truth always eventually does.
 
@@ -64,7 +64,7 @@ being deleted; see Section 9 for the recommendation on what happens to it.
 **Status as of this charter:** the first working slice is built and running — `sec_edgar.py`
 looks up any ticker's CIK, fetches its XBRL company facts, and builds a table for one of the
 three statements; `app.py` is the Streamlit GUI on top of it (ticker box, statement picker,
-CSV export); an offline test suite (3 tests, at charter-creation time — now 239) verifies the
+CSV export); an offline test suite (3 tests, at charter-creation time — now 265) verifies the
 trickier parsing logic without touching the network. The owner has it running end-to-end and is
 partway through setting up Git/GitHub.
 
@@ -197,7 +197,7 @@ Section 4.
 | Stock-based compensation | `ShareBasedCompensation` | New |
 | Deferred income taxes | `DeferredIncomeTaxExpenseBenefit` | New |
 | **Net cash from operating activities** | `NetCashProvidedByUsedInOperatingActivities` | Built |
-| Capital expenditures | `PaymentsToAcquirePropertyPlantAndEquipment` | Built |
+| Capital expenditures | `PaymentsToAcquirePropertyPlantAndEquipment`, `PaymentsToAcquireProductiveAssets` (v1.22, NVDA/T) | Built |
 | Purchases of investments | `PaymentsToAcquireInvestments`, `PaymentsToAcquireMarketableSecurities` (v1.16), `PaymentsToAcquireAvailableForSaleSecuritiesDebt` | New |
 | Maturities/sales of investments | `ProceedsFromSaleMaturityAndCollectionsOfInvestments` (**plus the AFS-securities fallback — see 1.12 v1.14**) | New |
 | Acquisitions, net of cash acquired | `PaymentsToAcquireBusinessesNetOfCashAcquired` | New |
@@ -782,6 +782,31 @@ decision gets made:
   so 9d adds manual consensus entry. 10 new offline tests (`tests/test_excel_export.py`,
   including a LibreOffice recalculation test, skipped where LibreOffice isn't installed);
   239 passing.
+- **v1.22** (2026-12-28) — **Tier 9b, Damodaran industry data** (`damodaran_industry.py`). His
+  US industry averages (94 industries plus Total Market; datasets `margin`, `histgr`, `capex`,
+  `fundgrEB`, `betas`, `wacc` — .xls, January 5, 2026 vintage) fetched live with a week's cache,
+  file by file, falling back to a built-in snapshot (`damodaran_snapshot.INDUSTRY_ROWS`). Ticker
+  → industry from his company list (`indname.xlsx`, ~8 MB, cached as a ~6,000-ticker JSON);
+  other share classes resolve through SEC's CIK (GOOG → GOOGL, BRK.B → BRK.A); the tab has a
+  picker to override. New **Industry comparison** table in the Valuation tab — Company / Industry
+  / Total market for revenue CAGR (5y), analysts' expected revenue growth (2y/5y, industry
+  level), gross / operating / EBITDA / net margin, sales-to-capital, net capex / sales, ROC,
+  reinvestment rate, fundamental EBIT growth, beta, D/E, effective tax, unlevered beta, Ke, Kd,
+  D/(D+E), cost of capital — with the company side computed from SEC on his definitions
+  (invested capital = book equity + book debt − cash; ROC with the effective tax rate) and each
+  formula named. New beta choice **Industry bottom-up**: his cash-corrected unlevered beta
+  relevered at the company's market D/E (incl. operating leases), βu × (1 + (1 − t) D/E); always
+  shown in the beta table, not the default (the owner prefers company-specific). Excel export
+  gains an **Industry** sheet (company SEC inputs, each ratio as a formula, his figures beside
+  them) and, when bottom-up is chosen, a beta cell
+  `=Industry_unlevered_beta*(1+(1-Tax)*(MV_debt+Lease_PV)/E)`. Live (bottom-up vs regression
+  β, WACC): MSFT 1.28 vs 1.04, 10.70% vs 9.62%; KO 0.62 vs 0.51, 7.53% vs 7.06%; NVDA 1.52 vs
+  1.88, 11.95% vs 13.62%; T 0.68 vs 0.50; ORCL 1.67 vs 1.55; IBM 1.12 vs 0.86; AAPL 1.34 vs
+  1.05 — recalculated in LibreOffice, all seven reproduce the app exactly. **Also fixes**
+  Capital expenditures (and so Free cash flow) for NVDA and T, blank since they moved to
+  `PaymentsToAcquireProductiveAssets`. New dependency `xlrd` (reads his .xls). 26 new offline
+  tests (`tests/test_damodaran_industry.py`, incl. AppTest runs and a LibreOffice
+  recalculation); 265 passing.
 - **v1.19.1** (2026-12-27) — the desktop launcher now pulls the latest `main` and installs any
   new requirements before starting the app, so a merged PR is one double-click away from being
   tested. No app code changed.
@@ -790,7 +815,7 @@ decision gets made:
 
 ## 2. Current State: What's Built
 
-As of 2026-12-28 (v1.21), in this repo:
+As of 2026-12-28 (v1.22), in this repo:
 
 - **`sec_edgar.py`** (77,598 bytes) — the data layer. `STATEMENTS` tag map covering all three
   statements per Section 1.3 above, `build_statement()` with the first-tag-wins fallback
@@ -812,14 +837,17 @@ As of 2026-12-28 (v1.21), in this repo:
   R², standard error). No Streamlit imports; `python beta.py KO T` prints estimates.
 - **`excel_export.py`** (v1.21) — the Valuation tab's calculation as an Excel workbook of live,
   named formulas (WACC, EVA, beta regression, debt schedule, leases, credit spreads).
-- **`damodaran_snapshot.py`** (v1.19) — built-in fallback copies of Damodaran's implied ERP and
-  country risk table, used only when his site can't be reached.
+- **`damodaran_industry.py`** (v1.22) — Damodaran's US industry averages, ticker → industry
+  mapping, bottom-up beta, and the Company vs Industry comparison. No Streamlit imports;
+  `python damodaran_industry.py MSFT` prints the comparison.
+- **`damodaran_snapshot.py`** (v1.19) — built-in fallback copies of Damodaran's implied ERP,
+  country risk table and (v1.22) industry averages, used only when his site can't be reached.
 - **`config.py`** (1,409 bytes) — reads SEC contact info from `.env`.
 - **`coverage_check.py`** (11,227 bytes) — a proactive diagnostic tool (built as part of the
   Tag Coverage work, not a numbered Tier) for checking whether a given ticker's real SEC filing
   data actually populates every field the app expects, surfacing gaps before the owner finds them
   by hand.
-- **`tests/`** — 239 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_beta.py`, `test_excel_export.py`, `test_app.py`,
+- **`tests/`** — 265 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_beta.py`, `test_excel_export.py`, `test_damodaran_industry.py`, `test_app.py`,
   `test_app_comparables.py`, `test_comparables.py`, `test_concurrent_comparables.py`,
   `test_coverage_check.py`, `test_dollar_units.py`, `test_error_handling.py`,
   `test_growth_chart.py`, `test_period_type.py`, `test_trend_chart.py`, `test_ttm_column.py`.
@@ -827,7 +855,7 @@ As of 2026-12-28 (v1.21), in this repo:
   gap found and fixed so far (Parts 1/1b/1c), plus the `coverage_check.py` tool itself (Part 2)
   and a shipping-process walkthrough for each round of fixes (Parts 4/4b/4c).
 - **`requirements.txt`** — `streamlit>=1.38`, `pandas>=2.2`, `requests>=2.32`,
-  `python-dotenv>=1.0`, `pytest>=8.0`, `finvizfinance>=1.5`, `openpyxl>=3.1` (v1.21).
+  `python-dotenv>=1.0`, `pytest>=8.0`, `finvizfinance>=1.5`, `openpyxl>=3.1` (v1.21), `xlrd>=2.0` (v1.22).
 - **`.env.example`** / **`.env`** — SEC fair-access contact info (name + email, not a secret,
   not an API key). `.env` is gitignored.
 - **`.gitignore`** — excludes virtualenvs, `__pycache__`, `.cache/` (the SEC response cache),
@@ -858,10 +886,8 @@ In priority order (re-confirmed by the owner 2026-12-27):
 
 1. **Tier 9 — DCF & Street alignment** (order approved by the owner 2026-12-28; one PR each):
    - [x] **9a — Show your work (v1.21):** principle 5, EVA, live-formula Excel export.
-   - [ ] **9b — Damodaran industry data:** his free industry datasets (operating margin,
-     sales-to-capital, ROIC, revenue growth, industry betas) mapped by his company-to-industry
-     list; shown as the "Industry" comparison column and an extra beta comparison row (not the
-     default beta — the owner prefers company-specific).
+   - [x] **9b — Damodaran industry data (v1.22):** industry comparison table, bottom-up beta
+     (shown, selectable, not the default), Industry sheet in the Excel export.
    - [ ] **9c — DCF tab:** a replica of Damodaran's FCFF valuation model (his "Base year and
      comparison / growth / profitability / growth-efficiency / risk story" layout): base year
      from SEC TTM, 10-year revenue / margin / reinvestment (Δrevenue ÷ sales-to-capital) path,
@@ -869,7 +895,8 @@ In priority order (re-confirmed by the owner 2026-12-27):
      reinvestment = g ÷ RONIC, probability of failure, debt / cash / minority interests /
      non-operating assets / options, value per share; every input prefilled and overridable,
      story text boxes, the full year-by-year table, Excel export with live formulas.
-   - [ ] **9d — Consensus layer:** analyst estimates of financial drivers (not buy/sell/hold):
+   - [ ] **9d — Consensus layer** (note: Damodaran's `histgr` already carries analysts'
+     expected revenue growth, 2y and 5y, at the *industry* level — shown since v1.22): analyst estimates of financial drivers (not buy/sell/hold):
      revenue growth, 5-year revenue CAGR = (Rev FY+5 ÷ Rev FY0)^(1/5) − 1, operating margin at
      t+5 = EBIT FY+5 ÷ Rev FY+5, each with source, date, analyst count and low/high range.
      Sources: **manual entry** (the owner keys in Koyfin's values — Koyfin can't export them),
@@ -928,6 +955,17 @@ Keep this section honest and current — it's the "don't assume, check here firs
   a single country of operations, not a revenue-weighted mix. (4) His `ctryprem.html` page
   showed "Last updated: January 5, 2026" even though his home page mentions a July 1, 2026
   update — the HTML table may lag his spreadsheet.
+- **Damodaran industry data (v1.22) limitations:** (1) US industries only — a non-US company is
+  still compared with US averages (his regional datasets exist; not wired). (2) His figures are
+  yearly (January) aggregates; the company side is TTM, so timing differs by up to a year. (3)
+  Company ROC uses book debt incl. finance leases but not operating lease debt, while his
+  invested capital includes lease debt — the company's sales-to-capital / ROC read slightly
+  high vs his. (4) No company reinvestment rate yet (needs working-capital changes) — 9c's DCF
+  will build it. (5) Companies that don't tag a pre-tax income line (ORCL tags only domestic
+  and foreign pieces) get no effective tax rate, so no ROC. (6) His classification can surprise
+  (GOOGL and META are "Software (Entertainment)", AMZN "Retail (General)") — the picker
+  overrides it. (7) The bottom-up beta relevers his cash-corrected unlevered beta without
+  re-adding the company's own cash.
 - **No free source for genuine single-name daily CDS exists.** (Answered as a direct factual
   question this session, not a code gap, but worth keeping here since it'll likely come up
   again if credit-risk features get built.) Proprietary vendors (S&P Global/former IHS Markit,
@@ -957,8 +995,8 @@ Replaces Section 1.10 items 3 and 5 for Claude Code work; everything else in 1.1
    opens a PR — without stopping for step-by-step approval.
 3. **The owner merges every PR.** Claude never pushes to or merges into `main`. Each merged PR is
    the owner's checkpoint.
-4. **Every new function gets an offline test before "done."** The suite only grows (239 at
-   v1.21).
+4. **Every new function gets an offline test before "done."** The suite only grows (265 at
+   v1.22).
 5. **PR summaries instead of teaching guides.** Each PR states what changed, why, the visible
    effect on numbers, and what live-data checks ran. A narrated `TIERx_GUIDE.md` only when the
    owner asks for one.
@@ -1021,7 +1059,8 @@ Financial Terminal/
 ├── valuation.py                  <- Cost of Debt (v1.18), Cost of Equity + WACC (v1.19)
 ├── beta.py                       <- our own regression beta from Yahoo prices (v1.20)
 ├── excel_export.py               <- live-formula Excel export of the Valuation tab (v1.21)
-├── damodaran_snapshot.py         <- fallback copies of Damodaran's ERP / country tables (v1.19)
+├── damodaran_industry.py         <- Damodaran industry averages + bottom-up beta (v1.22)
+├── damodaran_snapshot.py         <- fallback copies of Damodaran's ERP / country / industry tables
 ├── coverage_check.py             <- tag-coverage diagnostic tool
 ├── app.py                         <- the Streamlit GUI
 └── tests/
@@ -1042,7 +1081,8 @@ Financial Terminal/
     ├── test_valuation.py
     ├── test_wacc.py
     ├── test_beta.py
-    └── test_excel_export.py
+    ├── test_excel_export.py
+    └── test_damodaran_industry.py
 ```
 
 (Also present, not part of the app itself: `Financial Terminal Project Charter & Framework

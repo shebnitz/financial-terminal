@@ -52,6 +52,7 @@ import pandas as pd
 import requests
 
 import beta as beta_mod
+import damodaran_industry
 import config
 import damodaran_snapshot
 import fred_data
@@ -874,7 +875,7 @@ class Wacc:
     risk_free_as_of: str
     beta: float
     beta_source: str  # human-readable: which beta fed Ke, and how it was estimated
-    beta_choice: str  # "adjusted", "raw", "finviz" or "override"
+    beta_choice: str  # "adjusted", "raw", "finviz", "industry" or "override"
     beta_estimate: beta_mod.BetaEstimate | None  # our regression, when it ran
     finviz_beta: float | None  # kept for comparison whichever beta is used
     erp: float
@@ -907,6 +908,14 @@ class Wacc:
     invested_capital: float | None = None
     roic: float | None = None
     eva: float | None = None
+    # Damodaran industry (Tier 9b): his unlevered beta (corrected for cash)
+    # relevered at this company's market D/E -- the "bottom-up" beta.
+    industry: str | None = None
+    industry_source: str | None = None  # "Damodaran's company list" or "your choice"
+    industry_as_of: str | None = None
+    industry_unlevered_beta: float | None = None
+    industry_beta: float | None = None
+    debt_to_equity: float | None = None  # market D (incl. operating leases) / market cap
 
     def build_up(self) -> pd.DataFrame:
         """The whole calculation, one row per input, for the Valuation tab
@@ -968,6 +977,11 @@ class Wacc:
                          f"0.67 x raw + 0.33; {stats}", self.beta_choice == "adjusted"))
             rows.append((f"Regression, raw ({b.window_label})", b.raw_beta,
                          f"vs {b.index_label}, {b.start} to {b.end}; {stats}", self.beta_choice == "raw"))
+        if self.industry_beta is not None:
+            rows.append((f"Industry bottom-up ({self.industry})", self.industry_beta,
+                         f"Damodaran unlevered beta {self.industry_unlevered_beta:.2f} (cash-corrected, "
+                         f"{self.industry_as_of}) x (1 + (1 - t) x D/E {self.debt_to_equity:.2%})",
+                         self.beta_choice == "industry"))
         if self.finviz_beta is not None:
             rows.append(("Finviz", self.finviz_beta, "Finviz's published beta (method undisclosed)",
                          self.beta_choice == "finviz"))
@@ -988,6 +1002,7 @@ def build_wacc(
     include_operating_leases: bool = True,
     firm_type: str = "nonfinancial",
     assumed_maturity_years: float = DEFAULT_ASSUMED_MATURITY_YEARS,
+    industry: str | None = None,
 ) -> Wacc:
     """Cost of Equity, Cost of Debt and WACC for one ticker.
 
@@ -997,12 +1012,15 @@ def build_wacc(
     `beta_years` of `beta_frequency` returns against the S&P 500 Total
     Return index (beta.py). A number passed as `beta` overrides all of them.
     If the regression can't run, Finviz's beta is used, with a note.
+    "industry" uses Damodaran's bottom-up beta: his industry unlevered beta
+    (corrected for cash) relevered at this company's market D/E. `industry`
+    names his industry; None looks the ticker up in his company list.
 
     `tax_rate` overrides the country's marginal rate from Damodaran's table;
     `country` sets the country risk premium (for equity) and default spread
     (for debt), both relative to the US."""
-    if beta_choice not in ("adjusted", "raw", "finviz"):
-        raise ValuationError(f"Unknown beta choice '{beta_choice}' (use adjusted, raw or finviz).")
+    if beta_choice not in ("adjusted", "raw", "finviz", "industry"):
+        raise ValuationError(f"Unknown beta choice '{beta_choice}' (use adjusted, raw, finviz or industry).")
     ticker = ticker.strip().upper()
     notes: list[str] = []
 
@@ -1019,14 +1037,51 @@ def build_wacc(
     if not market_cap:
         raise ValuationError(f"{ticker}: Finviz has no market cap, so equity can't be valued.")
     finviz_beta = market.get("Beta")
+
+    debt = build_cost_of_debt(
+        ticker,
+        country_risk_premium=default_spread_rel,
+        firm_type=firm_type,
+        spread_source=spread_source,
+        assumed_maturity_years=assumed_maturity_years,
+    )
+    notes.extend(debt.notes)
+
+    if tax_rate is None:
+        tax_rate, tax_source = countries.countries[country].tax_rate, f"Damodaran country table ({country})"
+    else:
+        tax_source = "override"
+
+    # Damodaran industry and the bottom-up beta (Tier 9b).
+    industry_source = "your choice" if industry else "Damodaran's company list"
+    if not industry:
+        industry = damodaran_industry.industry_for_ticker(ticker)
+    ind_table = damodaran_industry.get_industry_table()
+    ind_unlevered = ind_beta = None
+    de = ((debt.market_value_of_debt or 0.0) + (debt.operating_lease_pv or 0.0)) / market_cap
+    if industry and industry in ind_table.rows:
+        ind_unlevered = ind_table.value(industry, "unlevered_beta_cash")
+        if ind_unlevered is not None:
+            ind_beta = damodaran_industry.relever_beta(ind_unlevered, de, tax_rate)
+    else:
+        industry = None
+    if beta_choice == "industry" and ind_beta is None and beta is None:
+        notes.append("No Damodaran industry found for this ticker; used the Blume-adjusted regression beta. "
+                     "Pick an industry to use a bottom-up beta.")
+        beta_choice = "adjusted"
+
     estimate = None
     try:
         estimate = beta_mod.estimate_beta(ticker, beta_years, beta_frequency)
     except beta_mod.BetaError as e:
-        if beta is None and beta_choice != "finviz":
+        if beta is None and beta_choice not in ("finviz", "industry"):
             notes.append(f"Couldn't estimate a regression beta ({e}); used Finviz's beta instead.")
     if beta is not None:
         choice, beta_source = "override", "your override"
+    elif beta_choice == "industry":
+        choice, beta = "industry", ind_beta
+        beta_source = (f"Damodaran bottom-up: {industry} unlevered beta {ind_unlevered:.2f} (cash-corrected, "
+                       f"{ind_table.as_of}) relevered at D/E {de:.2%}, t {tax_rate:.0%}")
     elif beta_choice != "finviz" and estimate is not None:
         choice = beta_choice
         beta = estimate.adjusted_beta if choice == "adjusted" else estimate.raw_beta
@@ -1046,15 +1101,6 @@ def build_wacc(
             f"could plausibly be anywhere from {lo:.2f} to {hi:.2f}. Treat beta as a judgement call here."
         )
 
-    debt = build_cost_of_debt(
-        ticker,
-        country_risk_premium=default_spread_rel,
-        firm_type=firm_type,
-        spread_source=spread_source,
-        assumed_maturity_years=assumed_maturity_years,
-    )
-    notes.extend(debt.notes)
-
     erp = get_damodaran_erp()
     if erp.source == "snapshot":
         notes.append(f"Damodaran's site was unreachable; used the built-in implied ERP of {erp.as_of}.")
@@ -1066,10 +1112,6 @@ def build_wacc(
             f"beta ({beta:.2f}) is probably too low; consider the Blume-adjusted beta or your own."
         )
 
-    if tax_rate is None:
-        tax_rate, tax_source = countries.countries[country].tax_rate, f"Damodaran country table ({country})"
-    else:
-        tax_source = "override"
     kd_after = debt.pre_tax_cost_of_debt * (1 - tax_rate)
 
     debt_value = debt.market_value_of_debt or 0.0
@@ -1123,6 +1165,12 @@ def build_wacc(
         invested_capital=invested,
         roic=roic,
         eva=eva,
+        industry=industry,
+        industry_source=industry_source if industry else None,
+        industry_as_of=ind_table.as_of if industry else None,
+        industry_unlevered_beta=ind_unlevered,
+        industry_beta=ind_beta,
+        debt_to_equity=de,
         notes=notes,
     )
 

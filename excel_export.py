@@ -20,6 +20,9 @@ Sheets:
   bond (Plan A), year by year, or Damodaran's level-coupon formula (Plan B).
 * **Operating leases** -- the lease payment schedule discounted at Kd.
 * **Credit spreads** -- the rating-by-rating sensitivity matrix, as formulas.
+* **Industry** -- (Tier 9b) the company vs Damodaran's industry averages:
+  the company's SEC inputs, each ratio rebuilt as a formula on them, next to
+  his industry and total-market figures.
 * **Notes** -- units, sources, warnings.
 
 Dollar figures are in $ millions; rates are decimals formatted as %.
@@ -246,8 +249,112 @@ def _credit_sheet(wb: Workbook, matrix: pd.DataFrame) -> None:
 # The workbook
 # ---------------------------------------------------------------------------
 
-def build_valuation_workbook(w) -> bytes:
-    """`w` is a valuation.Wacc. Returns the .xlsx file's bytes."""
+def _industry_sheet(wb: Workbook, comp) -> None:
+    """Company vs Damodaran industry: SEC inputs (blue, named Co_*), each
+    company ratio as a formula on them, his figures as inputs."""
+    import damodaran_industry as di
+
+    f = comp.fundamentals
+    ws = wb.create_sheet("Industry")
+    sh = _Sheet.__new__(_Sheet)
+    sh.ws, sh.wb = ws, wb
+    for i, (h, wdt) in enumerate(zip(["Metric", "Company", "Industry", "Total market", "Company formula / source"],
+                                     [48, 14, 14, 14, 70]), start=1):
+        c = ws.cell(row=1, column=i, value=h)
+        c.font, c.fill = HEADER_FONT, HEADER_FILL
+        ws.column_dimensions[get_column_letter(i)].width = wdt
+    ws.freeze_panes = "A2"
+    r = 2
+    ws.cell(row=r, column=1, value=f"{comp.ticker} in '{comp.industry}' ({comp.industry_source}); Damodaran data "
+                                   f"as of {comp.table.as_of} ({comp.table.source})").font = SECTION_FONT
+    r += 2
+    ws.cell(row=r, column=1, value="Company inputs ($M, SEC EDGAR)").font = SECTION_FONT
+    r += 1
+    inputs = [
+        ("Co_Revenue", "Revenue, TTM", _m(f.revenue)),
+        ("Co_Gross_profit", "Gross profit, TTM", _m(f.gross_profit)),
+        ("Co_EBIT", "EBIT, TTM", _m(f.ebit)),
+        ("Co_Net_income", "Net income, TTM", _m(f.net_income)),
+        ("Co_DA", "Depreciation & amortization, TTM", _m(f.depreciation)),
+        ("Co_Capex", "Capital expenditures, TTM", _m(f.capex)),
+        ("Co_Pretax", "Income before taxes, TTM", _m(f.pretax_income)),
+        ("Co_Tax", "Provision for income taxes, TTM", _m(f.income_tax)),
+        ("Co_Equity", f"Book equity, {f.balance_sheet_date}", _m(f.book_equity)),
+        ("Co_Debt", f"Book debt incl. finance leases, {f.balance_sheet_date}", _m(f.book_debt)),
+        ("Co_Cash", f"Cash + short-term investments, {f.balance_sheet_date}", _m(f.cash)),
+        ("Co_Rev_FY_latest", f"Revenue, FY ending {f.fy_latest}", _m(f.revenue_latest_fy)),
+        ("Co_Rev_FY_earliest", f"Revenue, FY ending {f.fy_earliest}", _m(f.revenue_earliest_fy)),
+        ("Co_CAGR_years", "Years between them", f.cagr_years or None),
+    ]
+    have = {}
+    for name, label, value in inputs:
+        ws.cell(row=r, column=1, value=label)
+        c = ws.cell(row=r, column=2, value=value)
+        c.font, c.number_format = INPUT_FONT, ("0" if name == "Co_CAGR_years" else FMT_USD)
+        ws.cell(row=r, column=5, value="input" if value is not None else "not tagged")
+        sh.name(name, col=2, row=r)
+        have[name] = value is not None
+        r += 1
+    r += 1
+    ws.cell(row=r, column=1, value="Company vs industry").font = SECTION_FONT
+    r += 1
+
+    def ok(*names):
+        return all(have.get(n, True) for n in names)
+
+    ic = "(Co_Equity+Co_Debt-Co_Cash)"
+    eff_ok = ok("Co_Tax", "Co_Pretax") and comp.company.values.get("effective_tax_rate") is not None
+    ic_ok = ok("Co_Equity", "Co_Debt") and comp.company.values.get("sales_to_capital") is not None
+    has_wacc = comp.company.values.get("cost_of_capital") is not None
+    formulas = {
+        "revenue_cagr_5y": ("=(Co_Rev_FY_latest/Co_Rev_FY_earliest)^(1/Co_CAGR_years)-1",
+                            ok("Co_Rev_FY_latest", "Co_Rev_FY_earliest", "Co_CAGR_years")
+                            and comp.company.values.get("revenue_cagr_5y") is not None),
+        "gross_margin": ("=Co_Gross_profit/Co_Revenue", ok("Co_Gross_profit", "Co_Revenue")),
+        "operating_margin": ("=Co_EBIT/Co_Revenue", ok("Co_EBIT", "Co_Revenue")),
+        "ebitda_margin": ("=(Co_EBIT+Co_DA)/Co_Revenue", ok("Co_EBIT", "Co_DA", "Co_Revenue")),
+        "net_margin": ("=Co_Net_income/Co_Revenue", ok("Co_Net_income", "Co_Revenue")),
+        "sales_to_capital": (f"=Co_Revenue/{ic}", ic_ok and ok("Co_Revenue")),
+        "net_capex_to_sales": ("=(Co_Capex-Co_DA)/Co_Revenue", ok("Co_Capex", "Co_DA", "Co_Revenue")),
+        "effective_tax_rate": ("=Co_Tax/Co_Pretax", eff_ok),
+        "roc": (f"=Co_EBIT*(1-Co_Eff_tax)/{ic}", eff_ok and ic_ok and ok("Co_EBIT")),
+        "beta": ("=Beta", has_wacc),
+        "de_ratio": ("=(MV_debt+Lease_PV)/E", has_wacc),
+        "unlevered_beta": ("=Beta/(1+(1-Tax)*Co_DE)", has_wacc),
+        "cost_of_equity": ("=Ke", has_wacc),
+        "cost_of_debt": ("=Kd", has_wacc),
+        "debt_weight": ("=Co_DE/(1+Co_DE)", has_wacc),
+        "cost_of_capital": ("=WACC", has_wacc),
+    }
+    names = {"effective_tax_rate": "Co_Eff_tax", "de_ratio": "Co_DE"}
+    fmt_map = {"rate": FMT_PCT, "multiple": '0.00"x"', "number": FMT_NUM, "count": "0"}
+    for col in di.COLUMNS:
+        if col.key == "firms":
+            continue
+        ws.cell(row=r, column=1, value=col.label)
+        formula, good = formulas.get(col.key, (None, False))
+        value = formula if good else comp.company.values.get(col.key)
+        if value is not None and not (isinstance(value, float) and pd.isna(value)):
+            ws.cell(row=r, column=2, value=value).number_format = fmt_map[col.fmt]
+        if col.key in names:
+            sh.name(names[col.key], col=2, row=r)
+        for cidx, ind in ((3, comp.industry), (4, di.TOTAL_MARKET)):
+            v = comp.table.value(ind, col.key)
+            if v is not None:
+                c = ws.cell(row=r, column=cidx, value=v)
+                c.number_format, c.font = fmt_map[col.fmt], INPUT_FONT
+        how = comp.company.formulas.get(col.key, "")
+        ws.cell(row=r, column=5, value=(formula.lstrip("=") + "  |  " + how) if good else how)
+        r += 1
+    r += 1
+    ws.cell(row=r, column=1, value=f"Industry: {int(comp.table.value(comp.industry, 'firms') or 0)} US firms. "
+                                   "Source: Damodaran Online, pages.stern.nyu.edu/~adamodar (margin, histgr, capex, "
+                                   "fundgrEB, betas, wacc datasets). His figures aggregate across the industry's firms.")
+
+
+def build_valuation_workbook(w, industry=None) -> bytes:
+    """`w` is a valuation.Wacc; `industry` an optional
+    damodaran_industry.IndustryComparison. Returns the .xlsx file's bytes."""
     d = w.debt
     wb = Workbook()
     sh = _Sheet(wb, "WACC", ["Section", "Item", "Value", "Formula", "Source"], [20, 44, 14, 44, 60], first=True)
@@ -256,7 +363,13 @@ def build_valuation_workbook(w) -> bytes:
     # --- Cost of equity
     S = "Cost of equity"
     _input(sh, S, "Risk-free rate (10Y Treasury)", w.risk_free, FMT_PCT, f"FRED DGS10, {w.risk_free_as_of}", "rf")
-    if w.beta_choice in beta_names:
+    if w.beta_choice == "industry" and w.industry_unlevered_beta is not None:
+        _input(sh, S, f"Industry unlevered beta, cash-corrected ({w.industry})", w.industry_unlevered_beta, FMT_NUM,
+               f"Damodaran betas.xls, {w.industry_as_of}", "Industry_unlevered_beta")
+        _calc(sh, S, "Beta (bottom-up: relevered at company D/E)",
+              "=Industry_unlevered_beta*(1+(1-Tax)*(MV_debt+Lease_PV)/E)", FMT_NUM,
+              "Hamada: unlevered x (1 + (1 - t) x D/E), D incl. operating leases", "Beta")
+    elif w.beta_choice in beta_names:
         label = "Blume-adjusted" if w.beta_choice == "adjusted" else "raw"
         _calc(sh, S, f"Beta ({label} regression)", f"={beta_names[w.beta_choice]}", FMT_NUM,
               "Beta regression sheet", "Beta")
@@ -368,6 +481,8 @@ def build_valuation_workbook(w) -> bytes:
         row[3].alignment = Alignment(wrap_text=False)
 
     _credit_sheet(wb, w.credit_matrix)
+    if industry is not None:
+        _industry_sheet(wb, industry)
 
     notes_ws = wb.create_sheet("Notes")
     notes_ws.column_dimensions["A"].width = 120
