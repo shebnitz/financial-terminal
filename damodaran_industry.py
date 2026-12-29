@@ -380,7 +380,7 @@ def company_fundamentals(ticker: str, ebit: float | None = None) -> CompanyFunda
     cik = sec_edgar.get_cik_for_ticker(ticker)
     inc = sec_edgar.build_statement(cik, "Income Statement", n_periods=4)
     cf = sec_edgar.build_statement(cik, "Cash Flow Statement", n_periods=4)
-    bs = sec_edgar.build_statement(cik, "Balance Sheet", n_periods=1)
+    bs, _ = sec_edgar.valuation_balance_sheet(cik)  # v1.29: latest balance sheet with long-term debt
     annual = sec_edgar.build_statement(cik, "Income Statement", n_periods=6, period_type="annual")
     ttm = sec_edgar._ttm_sum
     f = CompanyFundamentals(

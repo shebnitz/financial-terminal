@@ -252,3 +252,23 @@ if __name__ == "__main__":
     test_build_comparables_table_rejects_more_than_the_ticker_limit()
     test_comparables_field_formats_covers_every_column()
     print("Manual (non-monkeypatch) checks passed -- run pytest for the full suite.")
+
+
+def test_comparables_rebuilds_ebit_when_no_operating_income_is_tagged(monkeypatch):
+    # v1.29: oil majors (CVX, XOM) tag no operating income -- EBIT = pre-tax
+    # income + interest expense, the same rebuild the Valuation tab uses.
+    _install_fakes(monkeypatch)
+    cols = ["2026-06-30", "2026-03-31", "2025-12-31", "2025-09-30"]
+
+    def fake(cik, statement, n_periods=4):
+        if statement == "Income Statement":
+            return pd.DataFrame(
+                {c: [100.0, None, 20.0, 15.0, 2.0] for c in cols},
+                index=["Total revenue", "Operating income", "Income before taxes", "Net income", "Interest expense"],
+            )
+        return _fake_build_statement(cik, statement, n_periods)
+
+    monkeypatch.setattr(sec_edgar, "build_statement", fake)
+    table, errors = sec_edgar.build_comparables_table(["FAKECO"])
+    assert not errors
+    assert table.loc["Fake Company Inc.", "EBIT"] == 4 * (20.0 + 2.0)

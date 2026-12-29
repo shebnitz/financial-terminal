@@ -458,3 +458,53 @@ def test_balance_sheet_dates_include_reporting_period_ends():
         _duration("2025-05-01", "2025-05-15", 9),  # a two-week window isn't a reporting period
     ]}}}}}
     assert sec_edgar._balance_sheet_dates(facts) == {"2025-03-31", "2025-12-31"}
+
+
+# ---------------------------------------------------------------------------
+# v1.29: CVX -- valuation falls back to the latest balance sheet with
+# long-term debt; pre-tax income and cash fallback tags
+# ---------------------------------------------------------------------------
+
+def _cvx_facts(cik):
+    usd = lambda end, val, form="10-Q": _instant(end, val * M, form)
+    return {"entityName": "Fake", "facts": {"us-gaap": {
+        "Assets": {"units": {"USD": [usd("2025-12-31", 324_012, "10-K"), usd("2026-09-30", 333_786)]}},
+        "ShortTermBorrowings": {"units": {"USD": [usd("2025-12-31", 977, "10-K"), usd("2026-09-30", 731)]}},
+        "DebtCurrent": {"units": {"USD": [usd("2025-12-31", 10_918, "10-K")]}},
+        "LongTermDebtAndCapitalLeaseObligations": {"units": {"USD": [usd("2025-12-31", 39_781, "10-K")]}},
+        "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents": {"units": {"USD": [
+            usd("2025-12-31", 7_285, "10-K"), usd("2026-09-30", 13_919)]}},
+    }}}
+
+
+def test_valuation_uses_latest_balance_sheet_that_reports_long_term_debt(monkeypatch):
+    # CVX: its 10-Q long-term debt sits under a company-specific tag SEC's
+    # companyfacts doesn't carry -- the newest quarter shows short-term only.
+    monkeypatch.setattr(sec_edgar, "get_company_facts", _cvx_facts)
+    df, note = sec_edgar.valuation_balance_sheet("0000093410")
+    assert list(df.columns) == ["2025-12-31"]
+    assert "as of 2025-12-31" in note and "2026-09-30" in note
+    assert df.attrs[sec_edgar.SOURCES_KEY]["2025-12-31"]["Long-term debt"] == "LongTermDebtAndCapitalLeaseObligations"
+    assert df.loc["Cash and cash equivalents", "2025-12-31"] == 7_285 * M  # restricted-cash fallback
+
+
+def test_valuation_balance_sheet_is_the_newest_when_it_reports_long_term_debt(monkeypatch):
+    monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: _facts({"LongTermDebtNoncurrent": 100}))
+    out, note = sec_edgar.valuation_balance_sheet("0")
+    assert note is None and list(out.columns) == [END]
+
+
+def test_valuation_balance_sheet_without_any_long_term_debt_stays_on_newest(monkeypatch):
+    monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: _facts({"ShortTermBorrowings": 10}))
+    out, note = sec_edgar.valuation_balance_sheet("0")
+    assert note is None and list(out.columns) == [END]
+
+
+def test_pre_tax_income_falls_back_to_the_equity_method_variant(monkeypatch):
+    tag = "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments"
+    facts = {"entityName": "Fake", "facts": {"us-gaap": {
+        tag: {"units": {"USD": [_duration("2026-07-01", "2026-09-30", 13_625 * M)]}},
+    }}}
+    monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: facts)
+    df = sec_edgar.build_statement("0", "Income Statement", n_periods=1)
+    assert df.loc["Income before taxes", "2026-09-30"] == 13_625 * M

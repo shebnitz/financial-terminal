@@ -379,7 +379,11 @@ STATEMENTS: dict[str, list[LineItem]] = {
     "Balance Sheet": [
         LineItem(
             "Cash and cash equivalents",
-            ["CashAndCashEquivalentsAtCarryingValue", "Cash"],
+            # v1.29: last resort, cash INCLUDING restricted cash (the figure the
+            # cash flow statement ends on) -- CVX stopped tagging plain cash
+            # after mid-2024 ($7,285M at FY2025 under this tag). Slightly
+            # overstates cash by any restricted amount.
+            ["CashAndCashEquivalentsAtCarryingValue", "Cash", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"],
             "instant",
             category="Assets",
         ),
@@ -703,7 +707,14 @@ STATEMENTS: dict[str, list[LineItem]] = {
         ),
         LineItem(
             "Income before taxes",
-            ["IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest"],
+            # v1.29: CVX (and others) tag pre-tax income under the equity-method
+            # variant -- CVX Q3 2026 $13,625M = net income $9,924M + tax $3,577M
+            # + minority interests. Fallback only, so it never replaces the
+            # primary tag where a company reports both.
+            [
+                "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+                "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments",
+            ],
             "duration",
             category="Non-operating & taxes",
         ),
@@ -1976,6 +1987,46 @@ def comparables_field_formats() -> dict[str, str]:
     return formats
 
 
+# v1.29: how far back (in quarters) valuation callers may look for a
+# balance sheet that reports long-term debt.
+DEBT_LOOKBACK_PERIODS = 5
+
+
+def valuation_balance_sheet(cik: str) -> tuple[pd.DataFrame, str | None]:
+    """The balance sheet valuation should use: a one-column table (tag
+    provenance in .attrs kept) plus a note when it isn't the newest one.
+
+    Normally that's the latest quarter. But some companies tag long-term
+    debt in their 10-Qs only under company-specific extension tags, which
+    SEC's companyfacts API doesn't carry -- CVX's latest quarter shows just
+    $0.7B of short-term borrowings against $43.9B of debt at its 10-K. When
+    the newest balance sheet reports no long-term debt at all while one
+    within the last year does, the latest complete balance sheet is used
+    instead -- one date for debt, cash and equity alike -- and the note
+    says so."""
+    df = build_statement(cik, "Balance Sheet", n_periods=DEBT_LOOKBACK_PERIODS)
+    if not len(df.columns):
+        return df, None
+    newest = df.columns[0]
+    col, note = newest, None
+    if "Long-term debt" in df.index and pd.isnull(df.loc["Long-term debt", newest]):
+        reported = [c for c in df.columns if not pd.isnull(df.loc["Long-term debt", c])]
+        if reported:
+            col = reported[0]
+            note = (
+                f"Balance sheet (debt, cash, equity) as of {col}: the latest one ({newest}) reports no "
+                "long-term debt under a standard XBRL tag -- likely a company-specific tag SEC's free "
+                "data doesn't carry -- so the latest complete balance sheet is used."
+            )
+    out = df[[col]].copy()
+    out.attrs = {
+        SOURCES_KEY: {col: df.attrs.get(SOURCES_KEY, {}).get(col, {})},
+        DEBT_NOTES_KEY: {k: {c: n for c, n in v.items() if c == col} for k, v in df.attrs.get(DEBT_NOTES_KEY, {}).items()},
+        "valuation_note": note,
+    }
+    return out, note
+
+
 def _fetch_comparable_row(ticker: str) -> tuple[str, dict[str, float | None]]:
     """One ticker's worth of build_comparables_table() work, boiled
     down to the (display name, row dict) pair that goes straight into
@@ -1996,10 +2047,20 @@ def _fetch_comparable_row(ticker: str) -> tuple[str, dict[str, float | None]]:
 
     income_df = build_statement(cik, "Income Statement", n_periods=4)
     cash_flow_df = build_statement(cik, "Cash Flow Statement", n_periods=4)
-    balance_df = build_statement(cik, "Balance Sheet", n_periods=1)
+    balance_df, debt_note = valuation_balance_sheet(cik)
+    if debt_note:
+        name = f"{name} †"  # balance sheet from an earlier period -- see the tab's footnote
 
     sales = _ttm_sum(income_df, "Total revenue")
     ebit = _ttm_sum(income_df, "Operating income")
+    if ebit is None:
+        # v1.29: same rebuild the Valuation tab uses -- companies that never
+        # tag an operating income line (CVX, XOM, IBM) get EBIT = pre-tax
+        # income + interest expense.
+        pretax = _ttm_sum(income_df, "Income before taxes")
+        interest = _ttm_sum(income_df, "Interest expense")
+        if pretax is not None:
+            ebit = pretax + (interest or 0.0)
     earnings = _ttm_sum(income_df, "Net income")
     d_and_a = _ttm_sum(cash_flow_df, "Depreciation and amortization")
     ebitda = ebit + d_and_a if ebit is not None and d_and_a is not None else None

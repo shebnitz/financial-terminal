@@ -9,7 +9,7 @@ and keep *this* file updated with every future change, the same discipline the o
 followed.
 
 Last synced from the Claude Docs charter (`520a4d43-dd8d-4fb6-a0fb-3c3b090418e4`) at **v1.15
-(2026-12-20)**; maintained directly in this file since then (current: **v1.28, 2026-12-29**). If you change scope, ship a tier, fix a bug, or make a decision worth
+(2026-12-20)**; maintained directly in this file since then (current: **v1.29, 2026-12-29**). If you change scope, ship a tier, fix a bug, or make a decision worth
 remembering, update this file in the same commit/session — don't let it drift the way a
 second source of truth always eventually does.
 
@@ -64,7 +64,7 @@ being deleted; see Section 9 for the recommendation on what happens to it.
 **Status as of this charter:** the first working slice is built and running — `sec_edgar.py`
 looks up any ticker's CIK, fetches its XBRL company facts, and builds a table for one of the
 three statements; `app.py` is the Streamlit GUI on top of it (ticker box, statement picker,
-CSV export); an offline test suite (3 tests, at charter-creation time — now 316) verifies the
+CSV export); an offline test suite (3 tests, at charter-creation time — now 321) verifies the
 trickier parsing logic without touching the network. The owner has it running end-to-end and is
 partway through setting up Git/GitHub.
 
@@ -127,7 +127,7 @@ Section 4.
 
 | Field | Candidate XBRL tag(s) | Status |
 |---|---|---|
-| Cash and cash equivalents | `CashAndCashEquivalentsAtCarryingValue`, `Cash` | Built |
+| Cash and cash equivalents | `CashAndCashEquivalentsAtCarryingValue`, `Cash`, `CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents` (v1.29, CVX/PG — includes restricted cash) | Built |
 | Short-term investments | `ShortTermInvestments`, `MarketableSecuritiesCurrent` | Built |
 | Accounts receivable, net | `AccountsReceivableNetCurrent` | New |
 | Inventory | `InventoryNet` | New |
@@ -179,7 +179,7 @@ Section 4.
 | Interest income | `InvestmentIncomeInterest` | New |
 | Interest expense | `InterestExpense`, `InterestExpenseNonoperating`, `InterestExpenseOperating` (**split by the 2024 taxonomy update — see 1.12 v1.14**), `InterestExpenseDebt` (v1.18, META) | New |
 | Other income (expense), net | `NonoperatingIncomeExpense` | New |
-| Income before taxes | `IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest` | New |
+| Income before taxes | `IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest`, `IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments` (v1.29, CVX/AMZN) | New |
 | Provision for income taxes | `IncomeTaxExpenseBenefit` | New |
 | **Net income** | `NetIncomeLoss` | Built |
 | EPS, basic | `EarningsPerShareBasic` | New |
@@ -254,6 +254,13 @@ Section 4.
 > (quarter to full year) of net income or operating cash flow ends (`_balance_sheet_dates()`).
 > This drops issuance dates (JNJ 2024-05-15) and accounting-standard opening balances
 > (2019-01-01 for IBM / MCD, TSLA's 2021-01-01 and 2024-01-01), which used to appear as columns.
+>
+> **Which balance sheet valuation uses (v1.29).** `valuation_balance_sheet()` — called by the
+> Valuation tab (so WACC and the DCF), Comparables EV and the industry comparison — returns the
+> newest balance sheet, unless it reports no long-term debt at all while one within the last
+> five quarters does; then the latest complete balance sheet is used for debt, cash and equity
+> alike, with a note (Valuation notes; † in Comparables). Of 25 large companies only CVX falls
+> back (its 10-Q long-term debt is under company-specific tags).
 
 #### Market data (Finviz-sourced, via `finvizfinance`'s `stock_fundament()`)
 
@@ -948,6 +955,26 @@ decision gets made:
   year-end totals change. Found along the way: **CVX's quarterly Total debt is short-term
   borrowings only** ($0.7B at 2026-09-30 vs $43.9B at FY2025) — see Section 4. 4 new offline
   tests; 316 passing.
+- **v1.29** (2026-12-29) — **CVX fixed end to end**, at the owner's request. (1) **Debt:** CVX
+  tags long-term debt in its 10-Qs only under company-specific extension tags, which SEC's
+  companyfacts API doesn't carry, so its newest quarter showed $0.7B of short-term borrowings as
+  Total debt. New `valuation_balance_sheet()`: when the newest balance sheet reports no
+  long-term debt but one within the last five quarters does, valuation uses that latest complete
+  balance sheet (CVX: 2025-12-31, $43.9B) for debt, cash and equity, and says so. Used by the
+  Valuation tab, Comparables EV (marked †) and the industry comparison; of 25 large companies,
+  only CVX falls back. (2) **Pre-tax income:** CVX (and AMZN — blank until now) tag it as
+  `IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments`,
+  added as a fallback (CVX Q3 2026 $13,625M reconciles to net income + tax + minority
+  interests). CVX tags no operating income, so the Valuation tab's EBIT rebuild (pre-tax +
+  interest) failed and the whole valuation errored. (3) **Cash:** CVX stopped tagging plain cash
+  after mid-2024; cash including restricted cash
+  (`CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents`) is now the last fallback —
+  also fills PG's, INTC's older and XOM's blank cash. (4) **Comparables EBIT:** now uses the
+  same pre-tax + interest rebuild when no operating income is tagged (CVX, XOM, IBM had blank
+  EBIT / EBITDA multiples). Every change only fills blanks: before/after diffs show no reported
+  value changed. Live, CVX: coverage 29.5x → AAA, Kd 5.50%, MV of debt $40.0B, Ke 8.10%, WACC
+  7.71%; Comparables EV $455.7B (was ~$419.8B), EV/EBIT 11.3x vs XOM 10.8x; DCF (defaults)
+  $253.40 vs price $213.21. 5 new offline tests; 321 passing.
 - **v1.19.1** (2026-12-27) — the desktop launcher now pulls the latest `main` and installs any
   new requirements before starting the app, so a merged PR is one double-click away from being
   tested. No app code changed.
@@ -956,7 +983,7 @@ decision gets made:
 
 ## 2. Current State: What's Built
 
-As of 2026-12-29 (v1.28), in this repo:
+As of 2026-12-29 (v1.29), in this repo:
 
 - **`sec_edgar.py`** (77,598 bytes) — the data layer. `STATEMENTS` tag map covering all three
   statements per Section 1.3 above, `build_statement()` with the first-tag-wins fallback
@@ -994,7 +1021,7 @@ As of 2026-12-29 (v1.28), in this repo:
   Tag Coverage work, not a numbered Tier) for checking whether a given ticker's real SEC filing
   data actually populates every field the app expects, surfacing gaps before the owner finds them
   by hand.
-- **`tests/`** — 316 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_beta.py`, `test_excel_export.py`, `test_damodaran_industry.py`, `test_dcf.py`, `test_consensus.py`, `test_app.py`,
+- **`tests/`** — 321 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_beta.py`, `test_excel_export.py`, `test_damodaran_industry.py`, `test_dcf.py`, `test_consensus.py`, `test_app.py`,
   `test_app_comparables.py`, `test_comparables.py`, `test_concurrent_comparables.py`,
   `test_coverage_check.py`, `test_dollar_units.py`, `test_error_handling.py`,
   `test_growth_chart.py`, `test_period_type.py`, `test_trend_chart.py`, `test_ttm_column.py`.
@@ -1084,13 +1111,13 @@ Keep this section honest and current — it's the "don't assume, check here firs
   fixed the GOOGL / KO / META cases it first surfaced, v1.28 JNJ's. Still open: T's 2024
   quarters lack short-term borrowings; PG's and MCD's quarters show short-term / current-portion
   gaps (not investigated).
-- **CVX quarterly debt (found v1.28, not fixed — high priority):** in its 10-Qs Chevron tags
-  long-term debt only under company-specific extension tags, which SEC's companyfacts API doesn't
-  carry, so its quarterly Total debt is short-term borrowings alone ($0.7B at 2026-09-30 vs
-  $43.9B at FY2025). The itemized table flags it amber, but **the Valuation tab, WACC, DCF and
-  Comparables EV use the latest quarter's Total debt**, so CVX's are badly understated. Likely
-  fix: when the latest period's long-term debt is missing, fall back to the latest period that
-  reports it (with a note), or read the 10-Q's own XBRL instance for extension tags.
+- **CVX quarterly debt (found v1.28; valuation fixed v1.29):** Chevron's 10-Q long-term debt is
+  under company-specific extension tags SEC's companyfacts API doesn't carry, so its quarterly
+  Total debt in the Single Company table is short-term borrowings alone (flagged amber).
+  Valuation, WACC, DCF, Comparables and the industry comparison use its latest 10-K balance sheet
+  instead (`valuation_balance_sheet()`), up to a year old. A fuller fix would read each 10-Q's own
+  XBRL instance for extension tags. Also: CVX's "company-reported fair value of LT debt"
+  cross-check reads $0.6B — its `LongTermDebtFairValue` tag covers only part of its debt.
 - **Investing-activities gaps (found v1.16, not yet fixed):** META Maturities/sales of
   investments is blank (and its FY2025 Q4 Purchases can't be derived — the annual figure and
   the 9-month cumulative sit under different tags); NVDA and ORCL have blank quarters in
@@ -1179,8 +1206,8 @@ Replaces Section 1.10 items 3 and 5 for Claude Code work; everything else in 1.1
    opens a PR — without stopping for step-by-step approval.
 3. **The owner merges every PR.** Claude never pushes to or merges into `main`. Each merged PR is
    the owner's checkpoint.
-4. **Every new function gets an offline test before "done."** The suite only grows (316 at
-   v1.28).
+4. **Every new function gets an offline test before "done."** The suite only grows (321 at
+   v1.29).
 5. **PR summaries instead of teaching guides.** Each PR states what changed, why, the visible
    effect on numbers, and what live-data checks ran. A narrated `TIERx_GUIDE.md` only when the
    owner asks for one.

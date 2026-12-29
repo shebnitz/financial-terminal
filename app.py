@@ -567,7 +567,10 @@ with tab_comparables:
         st.caption(
             "$ in millions except Price and per-share figures. "
             "* = most recently reported period is a full fiscal year (10-K), not a single quarter -- "
-            "see TAG_COVERAGE_GUIDE.md / Charter Section 5."
+            "see TAG_COVERAGE_GUIDE.md / Charter Section 5. "
+            "† = EV uses the latest balance sheet that reports long-term debt, not the newest quarter "
+            "(the newest one tags it only under a company-specific tag SEC's free data doesn't carry). "
+            "EBIT = operating income; where none is tagged (e.g. oil majors), pre-tax income + interest expense."
         )
 
         csv_bytes = comps_df.to_csv().encode("utf-8")
