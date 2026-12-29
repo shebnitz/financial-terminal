@@ -485,6 +485,16 @@ STATEMENTS: dict[str, list[LineItem]] = {
             "instant",
             category="Liabilities",
         ),
+        LineItem(
+            # v1.28: ALL current debt in one figure (short-term borrowings +
+            # current maturities), when a company tags it. Shown for
+            # reference; Total debt uses it only to spot a short-term line
+            # that already contains the current maturities (JNJ).
+            "Current debt, total",
+            ["DebtCurrent"],
+            "instant",
+            category="Liabilities",
+        ),
         LineItem("Total current liabilities", ["LiabilitiesCurrent"], "instant", category="Liabilities"),
         LineItem(
             "Long-term debt",
@@ -1054,6 +1064,20 @@ def debt_components(r: dict) -> dict[str, tuple[float | None, str | None]]:
             # maturities at 2024-09-30 are two debts, not one.
             parts[DEBT_PART_SHORT_TERM] = (None, "same balance as current portion (tagged twice)")
 
+    # v1.28: JNJ's "Loans and notes payable" (ShortTermBorrowings, $8,495M
+    # at FY2025) is ALL its current debt -- its DebtCurrent is $8,500M -- so
+    # the $2,000M of current maturities it also tags at year-end is already
+    # inside it. Counting both overstated FY Total debt by $2B.
+    current_total = r.get("Current debt, total")
+    if (
+        current is not None
+        and parts[DEBT_PART_SHORT_TERM][0] is not None
+        and sources.get("Short-term borrowings") == "ShortTermBorrowings"
+        and current_src != "DebtCurrent"
+        and _same_figure(short_term, current_total)
+    ):
+        parts[DEBT_PART_CURRENT] = (None, "included in short-term borrowings (= total current debt)")
+
     lease_current = r.get("Finance lease liabilities, current")
     lease_noncurrent = r.get("Finance lease liabilities, non-current")
     lease_total = r.get("Finance lease liabilities, total")
@@ -1560,6 +1584,41 @@ def _quarterly_points(
     return by_end
 
 
+# Tags whose reporting periods (quarter, half year, nine months, full year)
+# mark the company's real fiscal period ends.
+PERIOD_END_TAGS = ("NetIncomeLoss", "NetCashProvidedByUsedInOperatingActivities")
+# Point-in-time totals every balance sheet carries.
+BALANCE_SHEET_DATE_TAGS = (
+    "Assets",
+    "StockholdersEquity",
+    "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+)
+
+
+def _balance_sheet_dates(company_facts: dict) -> set[str]:
+    """The dates a company files a balance sheet for (v1.28): wherever it
+    reports total assets or total equity, plus the end of any of its
+    reporting periods (XOM tags total assets at only a few recent dates). A point-in-time
+    fact on any other date -- JNJ's commercial paper issued 2024-05-15, or
+    an opening balance on 2019-01-01 when a new accounting standard took
+    effect -- is not a period. Empty when nothing qualifies, which turns
+    the filter off."""
+    forms = ("10-Q", "10-K")
+    dates = {
+        e["end"]
+        for tag in BALANCE_SHEET_DATE_TAGS
+        for e in _facts_for_tag(company_facts, tag)
+        if e.get("form") in forms
+    }
+    for tag in PERIOD_END_TAGS:
+        for e in _facts_for_tag(company_facts, tag):
+            if e.get("form") in forms and e.get("start"):
+                days = (pd.Timestamp(e["end"]) - pd.Timestamp(e["start"])).days
+                if 75 <= days <= 380:
+                    dates.add(e["end"])
+    return dates
+
+
 def build_statement(
     cik: str, statement: str, n_periods: int = 4, period_type: str = "quarterly"
 ) -> pd.DataFrame:
@@ -1583,6 +1642,13 @@ def build_statement(
     line_items = STATEMENTS[statement]
     derived_metrics = DERIVED_METRICS.get(statement, [])
 
+    # v1.28: the dates a company actually files a balance sheet for --
+    # wherever it reports total assets (every 10-Q / 10-K balance sheet
+    # does). A point-in-time fact on any other date is an event inside a
+    # quarter, not a period: JNJ tags the $3,600M of commercial paper it
+    # issued on 2024-05-15, which used to appear as its own column.
+    balance_sheet_dates = _balance_sheet_dates(company_facts)
+
     all_period_ends: set[str] = set()
     row_data: dict[str, dict[str, float]] = {}
     row_sources: dict[str, dict[str, str]] = {}
@@ -1603,6 +1669,8 @@ def build_statement(
         for tag in item.tags:
             entries = _facts_for_tag(company_facts, tag, unit=item.unit)
             tag_points = _quarterly_points(entries, item.kind, period_type=period_type, additive=item.additive)
+            if item.kind == "instant" and balance_sheet_dates:
+                tag_points = {end: p for end, p in tag_points.items() if end in balance_sheet_dates}
             for end, point in tag_points.items():
                 if end not in points:
                     points[end] = point

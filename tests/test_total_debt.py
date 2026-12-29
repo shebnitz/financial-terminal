@@ -403,3 +403,58 @@ def test_a_gap_between_zeros_is_not_flagged_but_one_next_to_a_value_is():
     )
     flagged = sec_edgar.missing_parts("Balance Sheet", df)
     assert flagged == {(sec_edgar.DEBT_PART_CURRENT, "q5"), (sec_edgar.DEBT_PART_CURRENT, "q4")}
+
+
+# ---------------------------------------------------------------------------
+# v1.28: JNJ -- current maturities inside short-term borrowings; stray dates
+# ---------------------------------------------------------------------------
+
+def test_jnj_short_term_line_already_holds_current_maturities(monkeypatch):
+    # JNJ FY2025: "Loans and notes payable" $8,495M (ShortTermBorrowings) is
+    # all its current debt (DebtCurrent $8,500M) -- the $2,000M of current
+    # maturities it also tags is inside it, so it must not be added again.
+    df = _balance_sheet(
+        monkeypatch,
+        {"ShortTermBorrowings": 8_495, "DebtCurrent": 8_500, "LongTermDebtCurrent": 2_000,
+         "LongTermDebtNoncurrent": 39_438},
+    )
+    assert _row(df, "Current debt, total") == 8_500
+    assert _row(df, sec_edgar.DEBT_PART_CURRENT) is None
+    assert "included in short-term" in df.attrs[sec_edgar.DEBT_NOTES_KEY][sec_edgar.DEBT_PART_CURRENT][END]
+    assert _total_debt(df) == 8_495 + 39_438
+
+
+def test_separate_short_term_and_current_maturities_both_count_when_debt_current_differs(monkeypatch):
+    # PEP-like: short-term borrowings and current maturities are distinct,
+    # and DebtCurrent (their sum) doesn't match short-term alone.
+    df = _balance_sheet(
+        monkeypatch,
+        {"ShortTermBorrowings": 4_000, "DebtCurrent": 6_000, "LongTermDebtCurrent": 2_000,
+         "LongTermDebtNoncurrent": 30_000},
+    )
+    assert _total_debt(df) == 4_000 + 2_000 + 30_000
+
+
+def test_balance_sheet_ignores_point_in_time_facts_off_its_period_ends(monkeypatch):
+    # JNJ tagged commercial paper issued on 2024-05-15 (mid-quarter), and
+    # companies tag opening balances the day after year-end when adopting a
+    # standard (2019-01-01). Neither is a balance-sheet date.
+    def facts(cik):
+        usd = lambda end, val, form="10-Q": _instant(end, val * M, form)
+        return {"entityName": "Fake", "facts": {"us-gaap": {
+            "Assets": {"units": {"USD": [usd("2024-03-31", 900), usd("2024-06-30", 950)]}},
+            "StockholdersEquity": {"units": {"USD": [usd("2024-09-30", 400)]}},
+            "CommercialPaper": {"units": {"USD": [usd("2024-03-31", 1), usd("2024-05-15", 3_600),
+                                                  usd("2024-06-30", 2), usd("2019-01-01", 7)]}},
+        }}}
+    monkeypatch.setattr(sec_edgar, "get_company_facts", facts)
+    df = sec_edgar.build_statement("0000000000", "Balance Sheet", n_periods=10)
+    assert list(df.columns) == ["2024-09-30", "2024-06-30", "2024-03-31"]  # equity-only date kept
+
+
+def test_balance_sheet_dates_include_reporting_period_ends():
+    facts = {"facts": {"us-gaap": {"NetIncomeLoss": {"units": {"USD": [
+        _duration("2025-01-01", "2025-03-31", 1), _duration("2025-01-01", "2025-12-31", 4, "10-K"),
+        _duration("2025-05-01", "2025-05-15", 9),  # a two-week window isn't a reporting period
+    ]}}}}}
+    assert sec_edgar._balance_sheet_dates(facts) == {"2025-03-31", "2025-12-31"}
