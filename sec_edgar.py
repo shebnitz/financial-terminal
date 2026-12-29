@@ -379,7 +379,11 @@ STATEMENTS: dict[str, list[LineItem]] = {
     "Balance Sheet": [
         LineItem(
             "Cash and cash equivalents",
-            ["CashAndCashEquivalentsAtCarryingValue", "Cash"],
+            # v1.29: last resort, cash INCLUDING restricted cash (the figure the
+            # cash flow statement ends on) -- CVX stopped tagging plain cash
+            # after mid-2024 ($7,285M at FY2025 under this tag). Slightly
+            # overstates cash by any restricted amount.
+            ["CashAndCashEquivalentsAtCarryingValue", "Cash", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"],
             "instant",
             category="Assets",
         ),
@@ -452,7 +456,12 @@ STATEMENTS: dict[str, list[LineItem]] = {
             # report it as CommercialPaper, AMZN/IBM as ShortTermBorrowings.
             # Folded into Total debt (see _total_debt below).
             "Short-term borrowings",
-            ["ShortTermBorrowings", "CommercialPaper", "OtherShortTermBorrowings"],
+            # NotesAndLoansPayable (v1.27): KO's balance-sheet caption "Loans and
+            # notes payable" -- commercial paper plus other short-term loans
+            # ($1,495M + $56M = $1,551M at FY2025), tagged every period, while
+            # CommercialPaper stopped after Q1 2026. Of 20 large companies
+            # checked, only KO uses it.
+            ["ShortTermBorrowings", "NotesAndLoansPayable", "CommercialPaper", "OtherShortTermBorrowings"],
             "instant",
             category="Liabilities",
         ),
@@ -477,6 +486,16 @@ STATEMENTS: dict[str, list[LineItem]] = {
                 "LongTermDebtAndCapitalLeaseObligationsCurrent",
                 "DebtCurrent",
             ],
+            "instant",
+            category="Liabilities",
+        ),
+        LineItem(
+            # v1.28: ALL current debt in one figure (short-term borrowings +
+            # current maturities), when a company tags it. Shown for
+            # reference; Total debt uses it only to spot a short-term line
+            # that already contains the current maturities (JNJ).
+            "Current debt, total",
+            ["DebtCurrent"],
             "instant",
             category="Liabilities",
         ),
@@ -510,6 +529,20 @@ STATEMENTS: dict[str, list[LineItem]] = {
             "Operating lease liabilities, non-current",
             ["OperatingLeaseLiabilityNoncurrent"],
             "instant",
+            category="Liabilities",
+        ),
+        LineItem(
+            # v1.25: the balance-sheet operating lease liability, for "Total
+            # debt incl. operating leases". The total tag comes first: MSFT
+            # tags it ($27,5xxM at 2026-09-30) but files its current portion
+            # inside other current liabilities, so current + non-current
+            # alone ($21.7B) would understate it.
+            "Operating lease liabilities, total",
+            ["OperatingLeaseLiability"],
+            "instant",
+            fallback=lambda r: _safe_add(
+                r.get("Operating lease liabilities, current"), r.get("Operating lease liabilities, non-current")
+            ),
             category="Liabilities",
         ),
         # Tier 6a (v1.16): finance leases are already interest-bearing,
@@ -674,7 +707,14 @@ STATEMENTS: dict[str, list[LineItem]] = {
         ),
         LineItem(
             "Income before taxes",
-            ["IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest"],
+            # v1.29: CVX (and others) tag pre-tax income under the equity-method
+            # variant -- CVX Q3 2026 $13,625M = net income $9,924M + tax $3,577M
+            # + minority interests. Fallback only, so it never replaces the
+            # primary tag where a company reports both.
+            [
+                "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+                "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments",
+            ],
             "duration",
             category="Non-operating & taxes",
         ),
@@ -973,11 +1013,33 @@ def _same_figure(a: float | None, b: float | None, tolerance: float = 0.02) -> b
     return abs(a - b) / max(abs(a), abs(b)) <= tolerance
 
 
-def _total_debt(r: dict) -> float | None:
-    """Total interest-bearing debt for one period:
-    Short-term borrowings + Long-term debt (current + non-current) +
-    Finance lease liabilities -- minus whatever a lease-inclusive or
-    all-in tag (see the sets above) already rolled into a debt line.
+# v1.26: Total debt's parts, as their own rows under it (the owner's ask:
+# see what's missing in a given period, e.g. finance leases tagged only at
+# fiscal year-end). Each part shows what it CONTRIBUTES to the total, so
+# the parts always add up to it exactly -- a part that's already inside
+# another line contributes nothing and says so (see debt_components()).
+DEBT_PART_SHORT_TERM = "Total debt: short-term borrowings"
+DEBT_PART_CURRENT = "Total debt: current portion of long-term debt"
+DEBT_PART_NONCURRENT = "Total debt: long-term debt, non-current"
+DEBT_PART_FINANCE_LEASES = "Total debt: finance lease liabilities"
+DEBT_PART_OPERATING_LEASES = "Total debt incl. operating leases: operating lease liabilities"
+DEBT_PARTS = (DEBT_PART_SHORT_TERM, DEBT_PART_CURRENT, DEBT_PART_NONCURRENT, DEBT_PART_FINANCE_LEASES)
+
+# build_statement() stores, per part and period, why a part contributes
+# nothing even though the company reported it: {label: {end: note}}.
+DEBT_NOTES_KEY = "_debt_notes"
+
+
+def debt_components(r: dict) -> dict[str, tuple[float | None, str | None]]:
+    """Total debt's parts for one period: {part label: (contribution,
+    note)}. Contribution is None when the part adds nothing to the total;
+    note then says why, when it was reported but is already inside another
+    line (None = simply not reported this period).
+
+    Total debt = Short-term borrowings + Long-term debt (current +
+    non-current) + Finance lease liabilities -- minus whatever a
+    lease-inclusive or all-in tag (see the sets above) already rolled into
+    a debt line.
 
     Known imperfection: a company that folds finance leases into its
     plain LongTermDebtNoncurrent line (IBM looks like one, ~$1B) gets
@@ -990,36 +1052,87 @@ def _total_debt(r: dict) -> float | None:
 
     current = r.get("Long-term debt, current portion")
     short_term = r.get("Short-term borrowings")
-    debt_lines = [r.get("Long-term debt"), current]
-    if current_src not in INCLUDES_SHORT_TERM_DEBT_TAGS and not _same_figure(short_term, current):
-        # _same_figure: IBM tags its one "Short-term debt" balance-sheet
-        # line (commercial paper + current maturities) under BOTH
-        # ShortTermBorrowings ($5,089M) and
-        # LongTermDebtAndCapitalLeaseObligationsCurrent ($5,059M) at
-        # FY2024 -- one number reported twice, not two debts. Two
-        # genuinely separate balances matching within 2% would be a
-        # coincidence; KO's commercial paper ($1,495M) vs. its current
-        # maturities ($1,822M) is the normal, distinct case.
-        debt_lines.append(short_term)
-    if all(v is None for v in debt_lines):
-        # No actual debt line reported this period: show blank rather than
-        # a "Total debt" made of nothing but leases.
-        return None
+    parts: dict[str, tuple[float | None, str | None]] = {
+        DEBT_PART_SHORT_TERM: (short_term, None),
+        DEBT_PART_CURRENT: (current, None),
+        DEBT_PART_NONCURRENT: (r.get("Long-term debt"), None),
+    }
+    if short_term is not None:
+        if current_src in INCLUDES_SHORT_TERM_DEBT_TAGS:
+            # DebtCurrent is ALL current debt (TSLA), short-term included.
+            parts[DEBT_PART_SHORT_TERM] = (None, "included in current portion (DebtCurrent)")
+        elif sources.get("Short-term borrowings") == "ShortTermBorrowings" and _same_figure(short_term, current):
+            # IBM tags its one "Short-term debt" balance-sheet line
+            # (commercial paper + current maturities) under BOTH
+            # ShortTermBorrowings ($5,089M) and
+            # LongTermDebtAndCapitalLeaseObligationsCurrent ($5,059M) at
+            # FY2024 -- one number reported twice, not two debts. Two
+            # genuinely separate balances matching within 2% would be a
+            # coincidence; KO's commercial paper ($1,495M) vs. its current
+            # maturities ($1,822M) is the normal, distinct case. Only the broad
+            # ShortTermBorrowings caption can hide current maturities (v1.27):
+            # GOOGL's $1,000M of commercial paper and $999M of current
+            # maturities at 2024-09-30 are two debts, not one.
+            parts[DEBT_PART_SHORT_TERM] = (None, "same balance as current portion (tagged twice)")
 
-    parts = list(debt_lines)
+    # v1.28: JNJ's "Loans and notes payable" (ShortTermBorrowings, $8,495M
+    # at FY2025) is ALL its current debt -- its DebtCurrent is $8,500M -- so
+    # the $2,000M of current maturities it also tags at year-end is already
+    # inside it. Counting both overstated FY Total debt by $2B.
+    current_total = r.get("Current debt, total")
+    if (
+        current is not None
+        and parts[DEBT_PART_SHORT_TERM][0] is not None
+        and sources.get("Short-term borrowings") == "ShortTermBorrowings"
+        and current_src != "DebtCurrent"
+        and _same_figure(short_term, current_total)
+    ):
+        parts[DEBT_PART_CURRENT] = (None, "included in short-term borrowings (= total current debt)")
+
     lease_current = r.get("Finance lease liabilities, current")
     lease_noncurrent = r.get("Finance lease liabilities, non-current")
+    lease_total = r.get("Finance lease liabilities, total")
     if lease_current is None and lease_noncurrent is None:
         # Only a total is known (MSFT) -- add it only if neither debt
         # line already carries leases.
-        if not (current_has_leases or noncurrent_has_leases):
-            parts.append(r.get("Finance lease liabilities, total"))
+        if lease_total is not None and (current_has_leases or noncurrent_has_leases):
+            parts[DEBT_PART_FINANCE_LEASES] = (None, "included in the debt lines (lease-inclusive tag)")
+        else:
+            parts[DEBT_PART_FINANCE_LEASES] = (lease_total, None)
     else:
+        counted = []
         if not current_has_leases:
-            parts.append(lease_current)
+            counted.append(lease_current)
         if not noncurrent_has_leases:
-            parts.append(lease_noncurrent)
-    return _safe_add(*parts)
+            counted.append(lease_noncurrent)
+        value = _safe_add(*counted)
+        note = None
+        if value is None:
+            note = "included in the debt lines (lease-inclusive tag)"
+        parts[DEBT_PART_FINANCE_LEASES] = (value, note)
+    return parts
+
+
+def _total_debt(r: dict) -> float | None:
+    """Total interest-bearing debt for one period: the sum of
+    debt_components(). Blank when no actual debt line (short-term,
+    current or non-current) is reported -- never a "Total debt" made of
+    nothing but leases."""
+    parts = debt_components(r)
+    if all(parts[label][0] is None for label in (DEBT_PART_SHORT_TERM, DEBT_PART_CURRENT, DEBT_PART_NONCURRENT)):
+        return None
+    return _safe_add(*(value for value, _ in parts.values()))
+
+
+def _debt_part(label: str) -> Callable[[dict], float | None]:
+    """A derived-metric formula for one of Total debt's parts -- blank in
+    any period where Total debt itself is blank, so the parts always add
+    up to the total shown above them."""
+    def formula(r: dict) -> float | None:
+        if _total_debt(r) is None:
+            return None
+        return debt_components(r)[label][0]
+    return formula
 
 
 @dataclass
@@ -1028,6 +1141,11 @@ class DerivedMetric:
     formula: Callable[[dict[str, float | None]], float | None]
     fmt: str = "dollar"  # "dollar" | "pct" | "ratio" -- how app.py should display it
     category: str = "Other"
+    # v1.26: a part of another row (Total debt's breakdown). It has no
+    # sidebar checkbox of its own: it's shown, indented, whenever its
+    # parent row is.
+    parent: str | None = None
+    display: str | None = None  # the label shown, indented, under the parent
 
 
 DERIVED_METRICS: dict[str, list[DerivedMetric]] = {
@@ -1075,6 +1193,31 @@ DERIVED_METRICS: dict[str, list[DerivedMetric]] = {
             "Total debt",
             _total_debt,
             category="Leverage & liquidity",
+        ),
+        DerivedMetric(DEBT_PART_SHORT_TERM, _debt_part(DEBT_PART_SHORT_TERM), category="Leverage & liquidity",
+                      parent="Total debt", display="Short-term borrowings"),
+        DerivedMetric(DEBT_PART_CURRENT, _debt_part(DEBT_PART_CURRENT), category="Leverage & liquidity",
+                      parent="Total debt", display="Current portion of long-term debt"),
+        DerivedMetric(DEBT_PART_NONCURRENT, _debt_part(DEBT_PART_NONCURRENT), category="Leverage & liquidity",
+                      parent="Total debt", display="Long-term debt, non-current"),
+        DerivedMetric(DEBT_PART_FINANCE_LEASES, _debt_part(DEBT_PART_FINANCE_LEASES),
+                      category="Leverage & liquidity", parent="Total debt", display="Finance lease liabilities"),
+        DerivedMetric(
+            # v1.25: Total debt + the balance-sheet operating lease liability
+            # (ASC 842) -- the lease-adjusted debt valuations use. Blank when
+            # Total debt is blank. The Valuation tab capitalizes operating
+            # leases separately, as the PV of the payment schedule at Kd.
+            "Total debt incl. operating leases",
+            lambda r: (None if r.get("Total debt") is None
+                       else _safe_add(r.get("Total debt"), r.get("Operating lease liabilities, total"))),
+            category="Leverage & liquidity",
+        ),
+        DerivedMetric(
+            DEBT_PART_OPERATING_LEASES,
+            lambda r: None if r.get("Total debt") is None else r.get("Operating lease liabilities, total"),
+            category="Leverage & liquidity",
+            parent="Total debt incl. operating leases",
+            display="Operating lease liabilities",
         ),
         DerivedMetric(
             "LT (non-current) liabilities",
@@ -1125,7 +1268,78 @@ def statement_field_labels(statement: str) -> list[str]:
     toggles before any data has been fetched."""
     items = STATEMENTS.get(statement, [])
     metrics = DERIVED_METRICS.get(statement, [])
-    return [item.label for item in items] + [m.label for m in metrics]
+    # Sub-rows (Total debt's parts) have no checkbox: they follow their
+    # parent -- see rows_to_show().
+    return [item.label for item in items] + [m.label for m in metrics if m.parent is None]
+
+
+def child_rows(statement: str) -> dict[str, str]:
+    """{sub-row label: parent row label} for a statement (v1.26: Total
+    debt's breakdown)."""
+    return {m.label: m.parent for m in DERIVED_METRICS.get(statement, []) if m.parent}
+
+
+def display_labels(statement: str) -> dict[str, str]:
+    """{sub-row label: its short label} -- what the table shows, indented
+    under the parent, in place of the full "Total debt: ..." label."""
+    return {m.label: m.display or m.label for m in DERIVED_METRICS.get(statement, []) if m.parent}
+
+
+def rows_to_show(statement: str, labels, toggles: dict[str, bool]) -> list[str]:
+    """Which of `labels` (a statement table's index, in order) to show:
+    a field whose checkbox is on (fields default to on), and a sub-row
+    exactly when its parent is shown."""
+    children = child_rows(statement)
+    shown: list[str] = []
+    shown_set: set[str] = set()
+    for label in labels:
+        if label in children:
+            visible = children[label] in shown_set
+        else:
+            visible = toggles.get(label, True)
+        if visible:
+            shown.append(label)
+            shown_set.add(label)
+    return shown
+
+
+def missing_parts(statement: str, df: pd.DataFrame) -> set[tuple[str, str]]:
+    """(sub-row, column) cells where a part of a total is blank in that
+    period but reported in another period of the same table -- the cells
+    that make a total look smaller only because of missing data (e.g.
+    finance leases tagged only at fiscal year-end). Totals left blank
+    entirely aren't flagged; neither is a part the company never
+    reports (or only ever reports as zero), one already inside another
+    line (see DEBT_NOTES_KEY), or a gap whose nearest reported values on
+    both sides are zero."""
+    notes = df.attrs.get(DEBT_NOTES_KEY, {})
+    flagged: set[tuple[str, str]] = set()
+    for child, parent in child_rows(statement).items():
+        if child not in df.index or parent not in df.index:
+            continue
+        row = df.loc[child]
+        if not (row.notna() & (row != 0)).any():
+            continue  # never reported, or only ever as zero (T's short-term borrowings)
+        cols = list(df.columns)
+        for i, col in enumerate(cols):
+            if not pd.isnull(row[col]) or pd.isnull(df.loc[parent, col]) or col in notes.get(child, {}):
+                continue
+            # The nearest reported values on either side: a gap between
+            # zeros (or a zero and the table's edge) is presumed to be
+            # nothing to report -- companies drop a balance-sheet line when
+            # it's zero (META's current debt before 2026, GOOGL's commercial
+            # paper in Q1 2026) -- so only a gap next to a non-zero value is
+            # flagged.
+            neighbours = []
+            for step in (-1, 1):
+                j = i + step
+                while 0 <= j < len(cols) and pd.isnull(row[cols[j]]):
+                    j += step
+                if 0 <= j < len(cols):
+                    neighbours.append(row[cols[j]])
+            if any(v != 0 for v in neighbours):
+                flagged.add((child, col))
+    return flagged
 
 
 def statement_categories(statement: str) -> dict[str, list[str]]:
@@ -1137,7 +1351,8 @@ def statement_categories(statement: str) -> dict[str, list[str]]:
     for item in STATEMENTS.get(statement, []):
         groups.setdefault(item.category, []).append(item.label)
     for metric in DERIVED_METRICS.get(statement, []):
-        groups.setdefault(metric.category, []).append(metric.label)
+        if metric.parent is None:  # sub-rows follow their parent, no checkbox
+            groups.setdefault(metric.category, []).append(metric.label)
     return groups
 
 
@@ -1199,6 +1414,7 @@ PRESETS: list[Preset] = [
             "Total assets",
             "Total liabilities",
             "Total debt",
+            "Total debt incl. operating leases",
             "Total stockholders' equity",
             "Debt / equity",
             "Cash and cash equivalents",
@@ -1379,6 +1595,41 @@ def _quarterly_points(
     return by_end
 
 
+# Tags whose reporting periods (quarter, half year, nine months, full year)
+# mark the company's real fiscal period ends.
+PERIOD_END_TAGS = ("NetIncomeLoss", "NetCashProvidedByUsedInOperatingActivities")
+# Point-in-time totals every balance sheet carries.
+BALANCE_SHEET_DATE_TAGS = (
+    "Assets",
+    "StockholdersEquity",
+    "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+)
+
+
+def _balance_sheet_dates(company_facts: dict) -> set[str]:
+    """The dates a company files a balance sheet for (v1.28): wherever it
+    reports total assets or total equity, plus the end of any of its
+    reporting periods (XOM tags total assets at only a few recent dates). A point-in-time
+    fact on any other date -- JNJ's commercial paper issued 2024-05-15, or
+    an opening balance on 2019-01-01 when a new accounting standard took
+    effect -- is not a period. Empty when nothing qualifies, which turns
+    the filter off."""
+    forms = ("10-Q", "10-K")
+    dates = {
+        e["end"]
+        for tag in BALANCE_SHEET_DATE_TAGS
+        for e in _facts_for_tag(company_facts, tag)
+        if e.get("form") in forms
+    }
+    for tag in PERIOD_END_TAGS:
+        for e in _facts_for_tag(company_facts, tag):
+            if e.get("form") in forms and e.get("start"):
+                days = (pd.Timestamp(e["end"]) - pd.Timestamp(e["start"])).days
+                if 75 <= days <= 380:
+                    dates.add(e["end"])
+    return dates
+
+
 def build_statement(
     cik: str, statement: str, n_periods: int = 4, period_type: str = "quarterly"
 ) -> pd.DataFrame:
@@ -1402,6 +1653,13 @@ def build_statement(
     line_items = STATEMENTS[statement]
     derived_metrics = DERIVED_METRICS.get(statement, [])
 
+    # v1.28: the dates a company actually files a balance sheet for --
+    # wherever it reports total assets (every 10-Q / 10-K balance sheet
+    # does). A point-in-time fact on any other date is an event inside a
+    # quarter, not a period: JNJ tags the $3,600M of commercial paper it
+    # issued on 2024-05-15, which used to appear as its own column.
+    balance_sheet_dates = _balance_sheet_dates(company_facts)
+
     all_period_ends: set[str] = set()
     row_data: dict[str, dict[str, float]] = {}
     row_sources: dict[str, dict[str, str]] = {}
@@ -1422,6 +1680,8 @@ def build_statement(
         for tag in item.tags:
             entries = _facts_for_tag(company_facts, tag, unit=item.unit)
             tag_points = _quarterly_points(entries, item.kind, period_type=period_type, additive=item.additive)
+            if item.kind == "instant" and balance_sheet_dates:
+                tag_points = {end: p for end, p in tag_points.items() if end in balance_sheet_dates}
             for end, point in tag_points.items():
                 if end not in points:
                     points[end] = point
@@ -1468,6 +1728,19 @@ def build_statement(
 
     all_labels = [item.label for item in line_items] + [m.label for m in derived_metrics]
 
+    # Why a part of Total debt contributes nothing in a period although the
+    # company reported it ("included in ..."), for the table to show.
+    debt_notes: dict[str, dict[str, str]] = {}
+    if any(m.label == DEBT_PART_SHORT_TERM for m in derived_metrics):
+        for end in period_ends:
+            if row_data["Total debt"].get(end) is None:
+                continue
+            period_values = {label: values.get(end) for label, values in row_data.items()}
+            period_values[SOURCES_KEY] = {label: srcs[end] for label, srcs in row_sources.items() if end in srcs}
+            for label, (_, note) in debt_components(period_values).items():
+                if note:
+                    debt_notes.setdefault(label, {})[end] = note
+
     df = pd.DataFrame(
         {end: [row_data[label].get(end) for label in all_labels] for end in period_ends},
         index=all_labels,
@@ -1479,6 +1752,7 @@ def build_statement(
     df.attrs[SOURCES_KEY] = {
         end: {label: srcs[end] for label, srcs in row_sources.items() if end in srcs} for end in period_ends
     }
+    df.attrs[DEBT_NOTES_KEY] = debt_notes
 
     # A TTM (trailing-twelve-months) column, built directly from this
     # same row_data rather than a second SEC lookup. It only means
@@ -1713,6 +1987,46 @@ def comparables_field_formats() -> dict[str, str]:
     return formats
 
 
+# v1.29: how far back (in quarters) valuation callers may look for a
+# balance sheet that reports long-term debt.
+DEBT_LOOKBACK_PERIODS = 5
+
+
+def valuation_balance_sheet(cik: str) -> tuple[pd.DataFrame, str | None]:
+    """The balance sheet valuation should use: a one-column table (tag
+    provenance in .attrs kept) plus a note when it isn't the newest one.
+
+    Normally that's the latest quarter. But some companies tag long-term
+    debt in their 10-Qs only under company-specific extension tags, which
+    SEC's companyfacts API doesn't carry -- CVX's latest quarter shows just
+    $0.7B of short-term borrowings against $43.9B of debt at its 10-K. When
+    the newest balance sheet reports no long-term debt at all while one
+    within the last year does, the latest complete balance sheet is used
+    instead -- one date for debt, cash and equity alike -- and the note
+    says so."""
+    df = build_statement(cik, "Balance Sheet", n_periods=DEBT_LOOKBACK_PERIODS)
+    if not len(df.columns):
+        return df, None
+    newest = df.columns[0]
+    col, note = newest, None
+    if "Long-term debt" in df.index and pd.isnull(df.loc["Long-term debt", newest]):
+        reported = [c for c in df.columns if not pd.isnull(df.loc["Long-term debt", c])]
+        if reported:
+            col = reported[0]
+            note = (
+                f"Balance sheet (debt, cash, equity) as of {col}: the latest one ({newest}) reports no "
+                "long-term debt under a standard XBRL tag -- likely a company-specific tag SEC's free "
+                "data doesn't carry -- so the latest complete balance sheet is used."
+            )
+    out = df[[col]].copy()
+    out.attrs = {
+        SOURCES_KEY: {col: df.attrs.get(SOURCES_KEY, {}).get(col, {})},
+        DEBT_NOTES_KEY: {k: {c: n for c, n in v.items() if c == col} for k, v in df.attrs.get(DEBT_NOTES_KEY, {}).items()},
+        "valuation_note": note,
+    }
+    return out, note
+
+
 def _fetch_comparable_row(ticker: str) -> tuple[str, dict[str, float | None]]:
     """One ticker's worth of build_comparables_table() work, boiled
     down to the (display name, row dict) pair that goes straight into
@@ -1733,10 +2047,20 @@ def _fetch_comparable_row(ticker: str) -> tuple[str, dict[str, float | None]]:
 
     income_df = build_statement(cik, "Income Statement", n_periods=4)
     cash_flow_df = build_statement(cik, "Cash Flow Statement", n_periods=4)
-    balance_df = build_statement(cik, "Balance Sheet", n_periods=1)
+    balance_df, debt_note = valuation_balance_sheet(cik)
+    if debt_note:
+        name = f"{name} †"  # balance sheet from an earlier period -- see the tab's footnote
 
     sales = _ttm_sum(income_df, "Total revenue")
     ebit = _ttm_sum(income_df, "Operating income")
+    if ebit is None:
+        # v1.29: same rebuild the Valuation tab uses -- companies that never
+        # tag an operating income line (CVX, XOM, IBM) get EBIT = pre-tax
+        # income + interest expense.
+        pretax = _ttm_sum(income_df, "Income before taxes")
+        interest = _ttm_sum(income_df, "Interest expense")
+        if pretax is not None:
+            ebit = pretax + (interest or 0.0)
     earnings = _ttm_sum(income_df, "Net income")
     d_and_a = _ttm_sum(cash_flow_df, "Depreciation and amortization")
     ebitda = ebit + d_and_a if ebit is not None and d_and_a is not None else None

@@ -9,7 +9,7 @@ and keep *this* file updated with every future change, the same discipline the o
 followed.
 
 Last synced from the Claude Docs charter (`520a4d43-dd8d-4fb6-a0fb-3c3b090418e4`) at **v1.15
-(2026-12-20)**; maintained directly in this file since then (current: **v1.24, 2026-12-28**). If you change scope, ship a tier, fix a bug, or make a decision worth
+(2026-12-20)**; maintained directly in this file since then (current: **v1.29, 2026-12-29**). If you change scope, ship a tier, fix a bug, or make a decision worth
 remembering, update this file in the same commit/session — don't let it drift the way a
 second source of truth always eventually does.
 
@@ -64,7 +64,7 @@ being deleted; see Section 9 for the recommendation on what happens to it.
 **Status as of this charter:** the first working slice is built and running — `sec_edgar.py`
 looks up any ticker's CIK, fetches its XBRL company facts, and builds a table for one of the
 three statements; `app.py` is the Streamlit GUI on top of it (ticker box, statement picker,
-CSV export); an offline test suite (3 tests, at charter-creation time — now 298) verifies the
+CSV export); an offline test suite (3 tests, at charter-creation time — now 321) verifies the
 trickier parsing logic without touching the network. The owner has it running end-to-end and is
 partway through setting up Git/GitHub.
 
@@ -127,7 +127,7 @@ Section 4.
 
 | Field | Candidate XBRL tag(s) | Status |
 |---|---|---|
-| Cash and cash equivalents | `CashAndCashEquivalentsAtCarryingValue`, `Cash` | Built |
+| Cash and cash equivalents | `CashAndCashEquivalentsAtCarryingValue`, `Cash`, `CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents` (v1.29, CVX/PG — includes restricted cash) | Built |
 | Short-term investments | `ShortTermInvestments`, `MarketableSecuritiesCurrent` | Built |
 | Accounts receivable, net | `AccountsReceivableNetCurrent` | New |
 | Inventory | `InventoryNet` | New |
@@ -144,11 +144,13 @@ Section 4.
 | Accounts payable | `AccountsPayableCurrent` | New |
 | Accrued and other current liabilities | `AccruedLiabilitiesCurrent` | New |
 | Operating lease liabilities, current | `OperatingLeaseLiabilityCurrent` | New |
-| Short-term borrowings | `ShortTermBorrowings`, `CommercialPaper`, `OtherShortTermBorrowings` | **v1.16** |
+| Short-term borrowings | `ShortTermBorrowings`, `NotesAndLoansPayable` (v1.27, KO), `CommercialPaper`, `OtherShortTermBorrowings` | **v1.16** |
 | Long-term debt, current portion | `LongTermDebtCurrent`, `NotesPayableCurrent` (v1.15), `LongTermDebtAndCapitalLeaseObligationsCurrent`, `DebtCurrent` (both v1.16) | New |
+| Current debt, total (reference; v1.28) | `DebtCurrent` — all current debt in one figure, when tagged | **v1.28** |
 | **Total current liabilities** | `LiabilitiesCurrent` | Built |
 | Long-term debt | `LongTermDebtNoncurrent`, `LongTermDebtAndCapitalLeaseObligations`, `LongTermNotesAndLoans`, `LongTermNotesPayable` (all three v1.16), `LongTermDebt` | Built |
 | Operating lease liabilities, non-current | `OperatingLeaseLiabilityNoncurrent` | New |
+| Operating lease liabilities, total | `OperatingLeaseLiability`; else current + non-current | **v1.25** |
 | Finance lease liabilities, current | `FinanceLeaseLiabilityCurrent` | **v1.16** |
 | Finance lease liabilities, non-current | `FinanceLeaseLiabilityNoncurrent` | **v1.16** |
 | Finance lease liabilities, total | `FinanceLeaseLiability`; else current + non-current | **v1.16** |
@@ -177,7 +179,7 @@ Section 4.
 | Interest income | `InvestmentIncomeInterest` | New |
 | Interest expense | `InterestExpense`, `InterestExpenseNonoperating`, `InterestExpenseOperating` (**split by the 2024 taxonomy update — see 1.12 v1.14**), `InterestExpenseDebt` (v1.18, META) | New |
 | Other income (expense), net | `NonoperatingIncomeExpense` | New |
-| Income before taxes | `IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest` | New |
+| Income before taxes | `IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest`, `IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments` (v1.29, CVX/AMZN) | New |
 | Provision for income taxes | `IncomeTaxExpenseBenefit` | New |
 | **Net income** | `NetIncomeLoss` | Built |
 | EPS, basic | `EarningsPerShareBasic` | New |
@@ -218,6 +220,8 @@ Section 4.
 | Net margin % | Net income / Total revenue |
 | Free cash flow | Net cash from operating activities − Capital expenditures |
 | **Total debt** | Short-term borrowings + Long-term debt, current portion + Long-term debt + Finance lease liabilities — tag-aware, see note below (v1.16) |
+| **Total debt incl. operating leases** | Total debt + Operating lease liabilities, total (v1.25; blank when Total debt is blank) |
+| ↳ *parts* (v1.26) | Indented sub-rows under each total: Short-term borrowings, Current portion of long-term debt, Long-term debt non-current, Finance lease liabilities (under Total debt); Operating lease liabilities (under incl. operating leases). Each shows what it *contributes*, so they add up to the total exactly |
 | Debt / equity | Total debt / Total stockholders' equity |
 | Current ratio | Total current assets / Total current liabilities |
 | LT (non-current) liabilities | `LiabilitiesNoncurrent` tag when reported; else Total liabilities − Total current liabilities |
@@ -232,6 +236,31 @@ Section 4.
 > Validated against live SEC data for ORCL, GOOGL, MSFT, AAPL, META, AMZN, TSLA, NVDA, KO, T,
 > IBM — e.g. T FY2025 = $136,100M, matching its `LongTermDebt` + finance leases exactly.
 > Residual imperfections are listed in Section 4.
+>
+> **Total debt's breakdown (v1.26).** `debt_components()` returns each part's contribution and,
+> when a reported part adds nothing, why (`df.attrs["_debt_notes"]`, shown as "in other line").
+> The parts are `DerivedMetric`s with `parent=` set: no sidebar checkbox, shown indented (↳)
+> whenever the parent row is (`rows_to_show()`). `missing_parts()` flags a part that's blank in
+> a period while another period of the same table reports a non-zero value — the table shades
+> that cell and its total amber ("⚠ missing") so a smaller quarter reads as missing data, not
+> less debt — unless the nearest reported values on both sides are zero (v1.27: companies drop
+> a balance-sheet line when it's zero). Values are never filled in or carried forward. The
+> "tagged twice" rule (IBM) applies only when the short-term figure comes from the broad
+> `ShortTermBorrowings` tag (v1.27). When `ShortTermBorrowings` equals `DebtCurrent` (all current
+> debt), the current maturities are already inside it and aren't added again (v1.28, JNJ).
+>
+> **Balance-sheet dates (v1.28).** Point-in-time facts are kept only on dates the company files a
+> balance sheet for — where it reports total assets or total equity, or a reporting period
+> (quarter to full year) of net income or operating cash flow ends (`_balance_sheet_dates()`).
+> This drops issuance dates (JNJ 2024-05-15) and accounting-standard opening balances
+> (2019-01-01 for IBM / MCD, TSLA's 2021-01-01 and 2024-01-01), which used to appear as columns.
+>
+> **Which balance sheet valuation uses (v1.29).** `valuation_balance_sheet()` — called by the
+> Valuation tab (so WACC and the DCF), Comparables EV and the industry comparison — returns the
+> newest balance sheet, unless it reports no long-term debt at all while one within the last
+> five quarters does; then the latest complete balance sheet is used for debt, cash and equity
+> alike, with a note (Valuation notes; † in Comparables). Of 25 large companies only CVX falls
+> back (its 10-Q long-term debt is under company-specific tags).
 
 #### Market data (Finviz-sourced, via `finvizfinance`'s `stock_fundament()`)
 
@@ -254,7 +283,7 @@ flat multiselect) plus five named presets:
 | Full | Every field in Section 1.3 |
 | Free Cash Flow Mode | Total revenue, Net income, Net cash from operating activities, Capital expenditures, Free cash flow |
 | Profitability Mode | Total revenue, Gross profit, Gross margin %, Operating income, Operating margin %, Net income, Net margin %, EPS diluted |
-| Leverage Mode | Total assets, Total liabilities, Total debt, Total stockholders' equity, Debt/equity, Cash and cash equivalents |
+| Leverage Mode | Total assets, Total liabilities, Total debt, Total debt incl. operating leases (v1.25), Total stockholders' equity, Debt/equity, Cash and cash equivalents |
 
 Preset composition was confirmed as-is (2026-09-20) — see Section 1.9 for that decision
 record. The `Preset` structure (a small `dataclass`, matching `LineItem`'s style) lives in
@@ -863,6 +892,89 @@ decision gets made:
   $557 → $471 vs $142; all four workbooks recalculated in LibreOffice match the app exactly. 14
   new offline tests (`tests/test_consensus.py`, incl. AppTest runs and a LibreOffice
   recalculation); 298 passing.
+- **v1.25** (2026-12-28) — **Total debt incl. operating leases**, at the owner's request (Total
+  debt is mainly used for valuations). Finance leases were already in Total debt (since v1.16);
+  operating leases weren't. New balance-sheet line **Operating lease liabilities, total**
+  (`OperatingLeaseLiability`, else current + non-current — MSFT tags the total, $27.5B, but files
+  its current portion inside other current liabilities, so the split alone gives $21.7B) and a
+  new derived row **Total debt incl. operating leases** = Total debt + that liability, in the
+  Leverage Mode preset. Total debt itself, and everything built on it (Valuation, WACC, DCF,
+  Comparables EV), is unchanged — the Valuation tab already capitalizes operating leases its own
+  way (PV of the payment schedule at Kd, toggle on by default). Live (latest quarter): MSFT
+  $106.5B → $133.9B; AMZN $194.8B → $295.1B; ORCL $145.4B → $187.9B; GOOGL $129.8B → $150.3B;
+  AAPL $81.6B → $94.5B; T $159.6B → $178.1B. 4 new offline tests (`tests/test_total_debt.py`);
+  302 passing.
+- **v1.26** (2026-12-28) — **Total debt, itemized**, at the owner's request: stay consistent
+  period over period and make missing data visible. Under Total debt the Single Company table
+  now shows its parts as indented sub-rows (↳ Short-term borrowings, Current portion of
+  long-term debt, Long-term debt non-current, Finance lease liabilities), and under Total debt
+  incl. operating leases its operating lease part. Each part shows what it contributes, so the
+  parts add up to the total exactly; a part reported but already inside another line (T's
+  lease-inclusive tags, IBM's balance tagged twice, TSLA's `DebtCurrent`) reads "in other line".
+  Totals are shaded and bold, parts grey; a part missing in a period where another period
+  reports it is shaded amber with "⚠ missing", and so is the total it understates. Parts have no
+  sidebar checkbox — they follow their total — and go into the CSV as "Total debt: …" rows.
+  `_total_debt()` is now the sum of `debt_components()`; no total changed. Live check, 10
+  companies × annual and quarterly: parts equal the total in every period. Gaps it surfaces:
+  AAPL and IBM tag finance leases only at fiscal year-end, AAPL and KO operating leases too;
+  META's current portion of long-term debt, and GOOGL's and KO's short-term borrowings, are
+  missing in some quarters. 7 new offline tests (`tests/test_total_debt.py`, incl. an AppTest);
+  309 passing.
+- **v1.27** (2026-12-29) — **fixes three gaps the itemized view surfaced**, at the owner's
+  request. (1) **GOOGL, a real bug since v1.16:** the IBM "one balance tagged twice" rule (2%
+  tolerance) treated GOOGL's $1,000M of commercial paper and $999M of current maturities at
+  2024-09-30 as one balance, understating that quarter's Total debt by $1B. The rule now applies
+  only when the short-term figure comes from the broad `ShortTermBorrowings` tag (IBM's case);
+  commercial paper can't hide current maturities. (2) **KO:** its balance-sheet line "Loans and
+  notes payable" is `NotesAndLoansPayable` — commercial paper plus other short-term loans
+  ($1,495M + $56M = $1,551M at FY2025), tagged every period, while `CommercialPaper` stopped
+  after Q1 2026. Added as the second candidate tag (only KO of 20 large companies checked uses
+  it), so KO's short-term borrowings fill every quarter (latest $73M; Total debt $41.5B →
+  $41.6B) and include the "other" loans the v1.16 note said were dropped. (3) **META's current
+  portion and GOOGL's Q1 2026 commercial paper:** genuinely zero — the companies show no such line
+  that quarter. `missing_parts()` no longer flags a gap whose nearest reported values on both
+  sides are zero; META still shows two flagged 2026 quarters, sitting next to its first non-zero
+  current portion ($2,747M at 2026-09-30) with nothing tagged. Live check, 12 companies × annual
+  and quarterly: parts equal the total everywhere; no other total changed. Remaining flags are
+  real reporting patterns (leases tagged only at fiscal year-end by AAPL, META, IBM, KO, PEP,
+  ORCL, JNJ). 3 new offline tests; 312 passing.
+- **v1.28** (2026-12-29) — **JNJ fixes**, at the owner's request. (1) **Double count at fiscal
+  year-end, since v1.16:** JNJ's "Loans and notes payable" (`ShortTermBorrowings`, $8,495M at
+  FY2025) is all its current debt — its `DebtCurrent` is $8,500M — so the $2,000M of current
+  maturities it also tags at year-end is already inside it. Total debt now skips the current
+  portion when short-term borrowings equal total current debt; JNJ FY Total debt falls by
+  $1.5–2.1B every year (FY2025 $49.9B → $47.9B = $8,495M + $39,438M). New reference line
+  **Current debt, total** (`DebtCurrent`). (2) **Stray columns:** JNJ tagged $3,600M of
+  commercial paper issued on 2024-05-15 and it showed up as a balance-sheet column; companies
+  also tag opening balances the day after year-end when adopting a standard (IBM and MCD
+  2019-01-01, TSLA 2021-01-01 / 2024-01-01, NVDA 2019-01-28). Point-in-time facts now need a
+  real balance-sheet date (`_balance_sheet_dates()`: total assets or equity reported, or a
+  reporting period ends — XOM tags total assets at only three recent dates, so assets alone
+  wasn't enough). Removing those columns lets older real fiscal years into the annual view.
+  Before/after diff of every Total debt figure, 19 companies × annual and quarterly: only JNJ's
+  year-end totals change. Found along the way: **CVX's quarterly Total debt is short-term
+  borrowings only** ($0.7B at 2026-09-30 vs $43.9B at FY2025) — see Section 4. 4 new offline
+  tests; 316 passing.
+- **v1.29** (2026-12-29) — **CVX fixed end to end**, at the owner's request. (1) **Debt:** CVX
+  tags long-term debt in its 10-Qs only under company-specific extension tags, which SEC's
+  companyfacts API doesn't carry, so its newest quarter showed $0.7B of short-term borrowings as
+  Total debt. New `valuation_balance_sheet()`: when the newest balance sheet reports no
+  long-term debt but one within the last five quarters does, valuation uses that latest complete
+  balance sheet (CVX: 2025-12-31, $43.9B) for debt, cash and equity, and says so. Used by the
+  Valuation tab, Comparables EV (marked †) and the industry comparison; of 25 large companies,
+  only CVX falls back. (2) **Pre-tax income:** CVX (and AMZN — blank until now) tag it as
+  `IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments`,
+  added as a fallback (CVX Q3 2026 $13,625M reconciles to net income + tax + minority
+  interests). CVX tags no operating income, so the Valuation tab's EBIT rebuild (pre-tax +
+  interest) failed and the whole valuation errored. (3) **Cash:** CVX stopped tagging plain cash
+  after mid-2024; cash including restricted cash
+  (`CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents`) is now the last fallback —
+  also fills PG's, INTC's older and XOM's blank cash. (4) **Comparables EBIT:** now uses the
+  same pre-tax + interest rebuild when no operating income is tagged (CVX, XOM, IBM had blank
+  EBIT / EBITDA multiples). Every change only fills blanks: before/after diffs show no reported
+  value changed. Live, CVX: coverage 29.5x → AAA, Kd 5.50%, MV of debt $40.0B, Ke 8.10%, WACC
+  7.71%; Comparables EV $455.7B (was ~$419.8B), EV/EBIT 11.3x vs XOM 10.8x; DCF (defaults)
+  $253.40 vs price $213.21. 5 new offline tests; 321 passing.
 - **v1.19.1** (2026-12-27) — the desktop launcher now pulls the latest `main` and installs any
   new requirements before starting the app, so a merged PR is one double-click away from being
   tested. No app code changed.
@@ -871,7 +983,7 @@ decision gets made:
 
 ## 2. Current State: What's Built
 
-As of 2026-12-28 (v1.24), in this repo:
+As of 2026-12-29 (v1.29), in this repo:
 
 - **`sec_edgar.py`** (77,598 bytes) — the data layer. `STATEMENTS` tag map covering all three
   statements per Section 1.3 above, `build_statement()` with the first-tag-wins fallback
@@ -909,7 +1021,7 @@ As of 2026-12-28 (v1.24), in this repo:
   Tag Coverage work, not a numbered Tier) for checking whether a given ticker's real SEC filing
   data actually populates every field the app expects, surfacing gaps before the owner finds them
   by hand.
-- **`tests/`** — 298 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_beta.py`, `test_excel_export.py`, `test_damodaran_industry.py`, `test_dcf.py`, `test_consensus.py`, `test_app.py`,
+- **`tests/`** — 321 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_beta.py`, `test_excel_export.py`, `test_damodaran_industry.py`, `test_dcf.py`, `test_consensus.py`, `test_app.py`,
   `test_app_comparables.py`, `test_comparables.py`, `test_concurrent_comparables.py`,
   `test_coverage_check.py`, `test_dollar_units.py`, `test_error_handling.py`,
   `test_growth_chart.py`, `test_period_type.py`, `test_trend_chart.py`, `test_ttm_column.py`.
@@ -987,9 +1099,25 @@ Keep this section honest and current — it's the "don't assume, check here firs
   its plain `LongTermDebtNoncurrent` line gets them counted twice — IBM appears to (~$1B,
   ~2%); the tag alone can't reveal it. (2) Several companies (AAPL, META, IBM) tag finance
   leases only at fiscal year-end, so their Q1–Q3 Total debt excludes leases while Q4 includes
-  them — a small (~1–2%) seasonal step, not fabricated over. (3) KO reports commercial paper
-  and other short-term borrowings separately; first-tag-wins keeps only commercial paper.
+  them — a small (~1–2%) seasonal step, not fabricated over. (3) *Resolved v1.27:* KO's short-term
+  borrowings now use its "Loans and notes payable" total (`NotesAndLoansPayable`).
   (4) Ford's (F) balance-sheet debt uses company-specific tags (no standard data after 2020).
+  (5) Total debt incl. operating leases (v1.25) has the same kind of quarterly gaps: KO tags
+  operating leases only at fiscal year-end (its quarterly row = Total debt alone), and T tags
+  only the non-current part in quarters (~$3.6B of current missing). Shown as tagged, never
+  carried forward. The balance-sheet liability also differs from the Valuation tab's
+  capitalized-lease PV, which discounts the 10-K payment schedule at the Cost of Debt.
+  (6) Since v1.26 the table flags these gaps (amber "⚠ missing") rather than hiding them; v1.27
+  fixed the GOOGL / KO / META cases it first surfaced, v1.28 JNJ's. Still open: T's 2024
+  quarters lack short-term borrowings; PG's and MCD's quarters show short-term / current-portion
+  gaps (not investigated).
+- **CVX quarterly debt (found v1.28; valuation fixed v1.29):** Chevron's 10-Q long-term debt is
+  under company-specific extension tags SEC's companyfacts API doesn't carry, so its quarterly
+  Total debt in the Single Company table is short-term borrowings alone (flagged amber).
+  Valuation, WACC, DCF, Comparables and the industry comparison use its latest 10-K balance sheet
+  instead (`valuation_balance_sheet()`), up to a year old. A fuller fix would read each 10-Q's own
+  XBRL instance for extension tags. Also: CVX's "company-reported fair value of LT debt"
+  cross-check reads $0.6B — its `LongTermDebtFairValue` tag covers only part of its debt.
 - **Investing-activities gaps (found v1.16, not yet fixed):** META Maturities/sales of
   investments is blank (and its FY2025 Q4 Purchases can't be derived — the annual figure and
   the 9-month cumulative sit under different tags); NVDA and ORCL have blank quarters in
@@ -1078,8 +1206,8 @@ Replaces Section 1.10 items 3 and 5 for Claude Code work; everything else in 1.1
    opens a PR — without stopping for step-by-step approval.
 3. **The owner merges every PR.** Claude never pushes to or merges into `main`. Each merged PR is
    the owner's checkpoint.
-4. **Every new function gets an offline test before "done."** The suite only grows (298 at
-   v1.24).
+4. **Every new function gets an offline test before "done."** The suite only grows (321 at
+   v1.29).
 5. **PR summaries instead of teaching guides.** Each PR states what changed, why, the visible
    effect on numbers, and what live-data checks ran. A narrated `TIERx_GUIDE.md` only when the
    owner asks for one.

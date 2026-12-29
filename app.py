@@ -37,6 +37,49 @@ ALL_STATEMENTS = list(sec_edgar.STATEMENTS.keys())
 PRESET_LABELS = [preset.label for preset in sec_edgar.PRESETS]
 
 
+TOTAL_ROW_STYLE = "background-color: rgba(128, 128, 128, 0.18); font-weight: bold"
+PART_ROW_STYLE = "color: #9aa0a6"
+MISSING_CELL_STYLE = "background-color: rgba(255, 170, 0, 0.28); color: #8a5a00"
+
+
+def _breakdown_styler(df: pd.DataFrame, display_df: pd.DataFrame, statement: str, rows: list[str]):
+    """The statement table with totals and their parts told apart (v1.26):
+    a total row is shaded and bold, its parts are indented (↳) in grey
+    beneath it, and a part missing in a period where other periods report
+    it is flagged amber -- on the part and on the total it understates."""
+    children = sec_edgar.child_rows(statement)
+    names = sec_edgar.display_labels(statement)
+    parents = set(children.values())
+    notes = df.attrs.get(sec_edgar.DEBT_NOTES_KEY, {})
+    missing = sec_edgar.missing_parts(statement, df.loc[rows])
+
+    shown = display_df.loc[rows].copy()
+    for label, cols in notes.items():
+        for col in cols:
+            if label in shown.index and col in shown.columns:
+                shown.loc[label, col] = "in other line"
+    flagged_totals = set()
+    for label, col in missing:
+        shown.loc[label, col] = "⚠ missing"
+        flagged_totals.add((children[label], col))
+    for label, col in flagged_totals:
+        shown.loc[label, col] = f"⚠ {shown.loc[label, col]}"
+
+    styles = pd.DataFrame("", index=shown.index, columns=shown.columns)
+    for label in shown.index:
+        if label in parents:
+            styles.loc[label] = TOTAL_ROW_STYLE
+        elif label in children:
+            styles.loc[label] = PART_ROW_STYLE
+    for label, col in missing | flagged_totals:
+        styles.loc[label, col] = styles.loc[label, col] + "; " + MISSING_CELL_STYLE if styles.loc[label, col] else MISSING_CELL_STYLE
+
+    pretty = {label: f"\u2003↳ {names[label]}" for label in shown.index if label in children}
+    shown = shown.rename(index=pretty)
+    styles = styles.rename(index=pretty)
+    return shown.style.apply(lambda _: styles, axis=None)
+
+
 def _checkbox_key(statement: str, label: str) -> str:
     """The st.session_state key one field's checkbox widget uses this
     run, e.g. 'chk__Balance Sheet__Total assets'. This key is NOT where
@@ -327,12 +370,21 @@ with tab_single:
         # statement without re-fetching, shown_statement's checkboxes
         # might not even be on screen (or drawn) this run.
         shown_toggles = st.session_state.field_toggles.get(shown_statement, {})
-        selected_rows = [label for label in df.index if shown_toggles.get(label, True)]
+        # Sub-rows (v1.26: Total debt's parts) have no checkbox -- they're
+        # shown, indented, whenever their parent row is.
+        selected_rows = sec_edgar.rows_to_show(shown_statement, df.index, shown_toggles)
 
         if not selected_rows:
             st.warning("Every field is unchecked in the sidebar -- check at least one to see the table.")
         else:
-            st.dataframe(display_df.loc[selected_rows], use_container_width=True)
+            st.dataframe(_breakdown_styler(df, display_df, shown_statement, selected_rows), use_container_width=True)
+            if any(label in sec_edgar.child_rows(shown_statement) for label in selected_rows):
+                st.caption(
+                    "Indented rows (↳) are the parts of the total above them and add up to it. "
+                    "⚠ amber: a part reported in other periods is missing this period, so the total "
+                    "is understated there (shown as reported, never filled in). "
+                    "\"in other line\": reported, but already inside another debt line, so not added again."
+                )
 
             # The export matches the screen -- same $mm/$bn scale --
             # rather than always being raw dollars, since the whole
@@ -515,7 +567,10 @@ with tab_comparables:
         st.caption(
             "$ in millions except Price and per-share figures. "
             "* = most recently reported period is a full fiscal year (10-K), not a single quarter -- "
-            "see TAG_COVERAGE_GUIDE.md / Charter Section 5."
+            "see TAG_COVERAGE_GUIDE.md / Charter Section 5. "
+            "† = EV uses the latest balance sheet that reports long-term debt, not the newest quarter "
+            "(the newest one tags it only under a company-specific tag SEC's free data doesn't carry). "
+            "EBIT = operating income; where none is tagged (e.g. oil majors), pre-tax income + interest expense."
         )
 
         csv_bytes = comps_df.to_csv().encode("utf-8")

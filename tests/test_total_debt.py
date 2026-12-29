@@ -17,6 +17,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import pandas as pd  # noqa: E402
+
 import sec_edgar  # noqa: E402
 
 END = "2026-09-30"
@@ -220,3 +222,289 @@ def test_purchases_of_investments_prefers_marketable_securities_over_afs_note_fi
     monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: facts)
     df = sec_edgar.build_statement("0000000000", "Cash Flow Statement", n_periods=1, period_type="annual")
     assert df.loc["Purchases of investments", end] == 54_770 * M
+
+
+# ---------------------------------------------------------------------------
+# v1.25: Total debt incl. operating leases
+# ---------------------------------------------------------------------------
+
+def _row(df, label, end: str = END):
+    value = df.loc[label, end]
+    return None if value != value else value / M
+
+
+def test_total_debt_incl_operating_leases_prefers_the_total_tag(monkeypatch):
+    # MSFT shape: the total ($27,546M) is tagged, the current part isn't --
+    # current + non-current alone would miss ~$5.8B.
+    df = _balance_sheet(
+        monkeypatch,
+        {"LongTermDebtCurrent": 4_391, "LongTermDebtNoncurrent": 31_090, "FinanceLeaseLiability": 70_973,
+         "OperatingLeaseLiability": 27_546, "OperatingLeaseLiabilityNoncurrent": 21_700},
+    )
+    assert _row(df, "Operating lease liabilities, total") == 27_546
+    assert _row(df, "Total debt incl. operating leases") == 4_391 + 31_090 + 70_973 + 27_546
+    assert _total_debt(df) == 4_391 + 31_090 + 70_973  # Total debt itself unchanged
+
+
+def test_operating_lease_total_falls_back_to_current_plus_noncurrent(monkeypatch):
+    df = _balance_sheet(
+        monkeypatch,
+        {"LongTermDebtNoncurrent": 100, "OperatingLeaseLiabilityCurrent": 5, "OperatingLeaseLiabilityNoncurrent": 20},
+    )
+    assert _row(df, "Operating lease liabilities, total") == 25
+    assert _row(df, "Total debt incl. operating leases") == 125
+
+
+def test_total_debt_incl_operating_leases_needs_debt_and_tolerates_no_leases(monkeypatch):
+    df = _balance_sheet(monkeypatch, {"LongTermDebtNoncurrent": 100})
+    assert _row(df, "Total debt incl. operating leases") == 100
+    df = _balance_sheet(monkeypatch, {"OperatingLeaseLiability": 50})
+    assert _row(df, "Total debt incl. operating leases") is None
+
+
+def test_leverage_preset_shows_the_new_row():
+    assert "Total debt incl. operating leases" in sec_edgar.PRESETS_BY_LABEL["Leverage Mode"].fields
+
+
+# ---------------------------------------------------------------------------
+# v1.26: Total debt broken out into its parts (sub-rows under the total)
+# ---------------------------------------------------------------------------
+
+FY_END, Q_END = "2025-09-27", "2025-12-27"
+
+
+def _two_period_facts(fy_tags: dict[str, float], q_tags: dict[str, float]) -> dict:
+    """AAPL-shaped: a fiscal year-end (10-K) and the next quarter (10-Q)."""
+    tags: dict[str, list] = {}
+    for end, form, vals in ((FY_END, "10-K", fy_tags), (Q_END, "10-Q", q_tags)):
+        for tag, val in vals.items():
+            tags.setdefault(tag, []).append(_instant(end, val * M, form))
+    return {"entityName": "Fake Corp", "facts": {"us-gaap": {t: {"units": {"USD": v}} for t, v in tags.items()}}}
+
+
+AAPL_FY = {"CommercialPaper": 7_979, "LongTermDebtCurrent": 12_350, "LongTermDebtNoncurrent": 78_328,
+           "FinanceLeaseLiabilityCurrent": 600, "FinanceLeaseLiabilityNoncurrent": 900,
+           "OperatingLeaseLiability": 12_000}
+AAPL_Q = {"CommercialPaper": 1_997, "LongTermDebtCurrent": 9_906, "LongTermDebtNoncurrent": 68_208}
+
+
+def _aapl_sheet(monkeypatch):
+    monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: _two_period_facts(AAPL_FY, AAPL_Q))
+    return sec_edgar.build_statement("0000000000", "Balance Sheet", n_periods=2)
+
+
+def test_parts_add_up_to_total_debt_in_every_period(monkeypatch):
+    df = _aapl_sheet(monkeypatch)
+    for end in (FY_END, Q_END):
+        parts = df.loc[list(sec_edgar.DEBT_PARTS), end].fillna(0).sum()
+        assert parts == df.loc["Total debt", end]
+    assert _row(df, sec_edgar.DEBT_PART_FINANCE_LEASES, FY_END) == 1_500
+    assert _row(df, sec_edgar.DEBT_PART_FINANCE_LEASES, Q_END) is None
+    assert _row(df, sec_edgar.DEBT_PART_OPERATING_LEASES, FY_END) == 12_000
+
+
+def test_missing_parts_flags_a_part_reported_in_another_period(monkeypatch):
+    df = _aapl_sheet(monkeypatch)
+    flagged = sec_edgar.missing_parts("Balance Sheet", df)
+    assert flagged == {(sec_edgar.DEBT_PART_FINANCE_LEASES, Q_END), (sec_edgar.DEBT_PART_OPERATING_LEASES, Q_END)}
+
+
+def test_missing_parts_ignores_parts_never_reported_or_only_zero():
+    labels = ["Total debt", sec_edgar.DEBT_PART_SHORT_TERM, sec_edgar.DEBT_PART_FINANCE_LEASES]
+    df = pd.DataFrame({"a": [100.0, 0.0, None], "b": [90.0, None, None]}, index=labels)
+    assert sec_edgar.missing_parts("Balance Sheet", df) == set()
+
+
+def test_lease_inclusive_tags_note_why_finance_leases_add_nothing(monkeypatch):
+    # T shape: the debt lines are lease-inclusive tags, so the separately
+    # tagged finance leases contribute nothing -- and the table says why.
+    df = _balance_sheet(
+        monkeypatch,
+        {"DebtCurrent": 9_000, "LongTermDebtAndCapitalLeaseObligations": 127_000, "FinanceLeaseLiability": 1_400},
+    )
+    assert _row(df, sec_edgar.DEBT_PART_FINANCE_LEASES) is None
+    assert "lease-inclusive" in df.attrs[sec_edgar.DEBT_NOTES_KEY][sec_edgar.DEBT_PART_FINANCE_LEASES][END]
+    flagged = sec_edgar.missing_parts("Balance Sheet", df)
+    assert (sec_edgar.DEBT_PART_FINANCE_LEASES, END) not in flagged
+
+
+def test_short_term_notes_for_debt_current_and_one_balance_tagged_twice():
+    srcs = {"Long-term debt, current portion": "DebtCurrent"}
+    parts = sec_edgar.debt_components({"Short-term borrowings": 5, "Long-term debt, current portion": 20,
+                                       sec_edgar.SOURCES_KEY: srcs})
+    assert parts[sec_edgar.DEBT_PART_SHORT_TERM] == (None, "included in current portion (DebtCurrent)")
+    parts = sec_edgar.debt_components({"Short-term borrowings": 5_089, "Long-term debt, current portion": 5_059,
+                                       sec_edgar.SOURCES_KEY: {"Short-term borrowings": "ShortTermBorrowings"}})
+    assert parts[sec_edgar.DEBT_PART_SHORT_TERM][0] is None
+    assert "tagged twice" in parts[sec_edgar.DEBT_PART_SHORT_TERM][1]
+
+
+def test_sub_rows_follow_their_parent_and_have_no_checkbox():
+    assert sec_edgar.DEBT_PART_SHORT_TERM not in sec_edgar.statement_field_labels("Balance Sheet")
+    grouped = [label for g in sec_edgar.statement_categories("Balance Sheet").values() for label in g]
+    assert not set(grouped) & set(sec_edgar.child_rows("Balance Sheet"))
+    labels = ["Total assets", "Total debt", sec_edgar.DEBT_PART_CURRENT,
+              "Total debt incl. operating leases", sec_edgar.DEBT_PART_OPERATING_LEASES]
+    shown = sec_edgar.rows_to_show("Balance Sheet", labels, {"Total debt": True,
+                                                            "Total debt incl. operating leases": False})
+    assert shown == ["Total assets", "Total debt", sec_edgar.DEBT_PART_CURRENT]
+    assert sec_edgar.display_labels("Balance Sheet")[sec_edgar.DEBT_PART_CURRENT] == "Current portion of long-term debt"
+
+
+def test_app_shows_parts_indented_with_missing_flags(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: _two_period_facts(AAPL_FY, AAPL_Q))
+    monkeypatch.setattr(sec_edgar, "get_cik_for_ticker", lambda ticker: "0000320193")
+    monkeypatch.setattr(sec_edgar, "company_name", lambda cik: "Fake Corp")
+    app_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")
+    at = AppTest.from_file(app_path, default_timeout=30).run()
+    [sb for sb in at.sidebar.selectbox if sb.label == "Statement"][0].select("Balance Sheet").run()
+    [b for b in at.sidebar.button if b.label == "Fetch data"][0].click().run()
+    assert not at.exception, at.exception
+    table = at.dataframe[0].value
+    assert "\u2003↳ Finance lease liabilities" in table.index
+    assert table.loc["\u2003↳ Finance lease liabilities", Q_END] == "⚠ missing"
+    assert table.loc["Total debt", Q_END].startswith("⚠ ")
+    assert table.loc["Total debt", FY_END] == f"{7_979 + 12_350 + 78_328 + 1_500:,}"
+
+
+# ---------------------------------------------------------------------------
+# v1.27: gaps the itemized view surfaced (GOOGL, KO, META)
+# ---------------------------------------------------------------------------
+
+def test_commercial_paper_close_to_current_maturities_is_not_a_duplicate(monkeypatch):
+    # GOOGL, 2024-09-30: $1,000M commercial paper, $999M current maturities --
+    # within 2%, but commercial paper can't hide current maturities.
+    df = _balance_sheet(
+        monkeypatch, {"CommercialPaper": 1_000, "LongTermDebtCurrent": 999, "LongTermDebtNoncurrent": 12_297}
+    )
+    assert _row(df, sec_edgar.DEBT_PART_SHORT_TERM) == 1_000
+    assert _total_debt(df) == 1_000 + 999 + 12_297
+
+
+def test_ko_loans_and_notes_payable_beats_commercial_paper(monkeypatch):
+    # KO FY2025: "Loans and notes payable" $1,551M = commercial paper $1,495M + other $56M.
+    df = _balance_sheet(
+        monkeypatch,
+        {"NotesAndLoansPayable": 1_551, "CommercialPaper": 1_495, "OtherShortTermBorrowings": 56,
+         "LongTermDebtAndCapitalLeaseObligationsCurrent": 1_822, "LongTermDebtAndCapitalLeaseObligations": 42_119},
+    )
+    assert _row(df, "Short-term borrowings") == 1_551
+    assert _total_debt(df) == 1_551 + 1_822 + 42_119
+
+
+def test_a_gap_between_zeros_is_not_flagged_but_one_next_to_a_value_is():
+    # Columns newest first, META-shaped current portion: 2,747 / blank / blank / 0 / blank / blank.
+    cols = ["q6", "q5", "q4", "q3", "q2", "q1"]
+    df = pd.DataFrame(
+        [[100.0] * 6, [2_747.0, None, None, 0.0, None, None]],
+        index=["Total debt", sec_edgar.DEBT_PART_CURRENT], columns=cols,
+    )
+    flagged = sec_edgar.missing_parts("Balance Sheet", df)
+    assert flagged == {(sec_edgar.DEBT_PART_CURRENT, "q5"), (sec_edgar.DEBT_PART_CURRENT, "q4")}
+
+
+# ---------------------------------------------------------------------------
+# v1.28: JNJ -- current maturities inside short-term borrowings; stray dates
+# ---------------------------------------------------------------------------
+
+def test_jnj_short_term_line_already_holds_current_maturities(monkeypatch):
+    # JNJ FY2025: "Loans and notes payable" $8,495M (ShortTermBorrowings) is
+    # all its current debt (DebtCurrent $8,500M) -- the $2,000M of current
+    # maturities it also tags is inside it, so it must not be added again.
+    df = _balance_sheet(
+        monkeypatch,
+        {"ShortTermBorrowings": 8_495, "DebtCurrent": 8_500, "LongTermDebtCurrent": 2_000,
+         "LongTermDebtNoncurrent": 39_438},
+    )
+    assert _row(df, "Current debt, total") == 8_500
+    assert _row(df, sec_edgar.DEBT_PART_CURRENT) is None
+    assert "included in short-term" in df.attrs[sec_edgar.DEBT_NOTES_KEY][sec_edgar.DEBT_PART_CURRENT][END]
+    assert _total_debt(df) == 8_495 + 39_438
+
+
+def test_separate_short_term_and_current_maturities_both_count_when_debt_current_differs(monkeypatch):
+    # PEP-like: short-term borrowings and current maturities are distinct,
+    # and DebtCurrent (their sum) doesn't match short-term alone.
+    df = _balance_sheet(
+        monkeypatch,
+        {"ShortTermBorrowings": 4_000, "DebtCurrent": 6_000, "LongTermDebtCurrent": 2_000,
+         "LongTermDebtNoncurrent": 30_000},
+    )
+    assert _total_debt(df) == 4_000 + 2_000 + 30_000
+
+
+def test_balance_sheet_ignores_point_in_time_facts_off_its_period_ends(monkeypatch):
+    # JNJ tagged commercial paper issued on 2024-05-15 (mid-quarter), and
+    # companies tag opening balances the day after year-end when adopting a
+    # standard (2019-01-01). Neither is a balance-sheet date.
+    def facts(cik):
+        usd = lambda end, val, form="10-Q": _instant(end, val * M, form)
+        return {"entityName": "Fake", "facts": {"us-gaap": {
+            "Assets": {"units": {"USD": [usd("2024-03-31", 900), usd("2024-06-30", 950)]}},
+            "StockholdersEquity": {"units": {"USD": [usd("2024-09-30", 400)]}},
+            "CommercialPaper": {"units": {"USD": [usd("2024-03-31", 1), usd("2024-05-15", 3_600),
+                                                  usd("2024-06-30", 2), usd("2019-01-01", 7)]}},
+        }}}
+    monkeypatch.setattr(sec_edgar, "get_company_facts", facts)
+    df = sec_edgar.build_statement("0000000000", "Balance Sheet", n_periods=10)
+    assert list(df.columns) == ["2024-09-30", "2024-06-30", "2024-03-31"]  # equity-only date kept
+
+
+def test_balance_sheet_dates_include_reporting_period_ends():
+    facts = {"facts": {"us-gaap": {"NetIncomeLoss": {"units": {"USD": [
+        _duration("2025-01-01", "2025-03-31", 1), _duration("2025-01-01", "2025-12-31", 4, "10-K"),
+        _duration("2025-05-01", "2025-05-15", 9),  # a two-week window isn't a reporting period
+    ]}}}}}
+    assert sec_edgar._balance_sheet_dates(facts) == {"2025-03-31", "2025-12-31"}
+
+
+# ---------------------------------------------------------------------------
+# v1.29: CVX -- valuation falls back to the latest balance sheet with
+# long-term debt; pre-tax income and cash fallback tags
+# ---------------------------------------------------------------------------
+
+def _cvx_facts(cik):
+    usd = lambda end, val, form="10-Q": _instant(end, val * M, form)
+    return {"entityName": "Fake", "facts": {"us-gaap": {
+        "Assets": {"units": {"USD": [usd("2025-12-31", 324_012, "10-K"), usd("2026-09-30", 333_786)]}},
+        "ShortTermBorrowings": {"units": {"USD": [usd("2025-12-31", 977, "10-K"), usd("2026-09-30", 731)]}},
+        "DebtCurrent": {"units": {"USD": [usd("2025-12-31", 10_918, "10-K")]}},
+        "LongTermDebtAndCapitalLeaseObligations": {"units": {"USD": [usd("2025-12-31", 39_781, "10-K")]}},
+        "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents": {"units": {"USD": [
+            usd("2025-12-31", 7_285, "10-K"), usd("2026-09-30", 13_919)]}},
+    }}}
+
+
+def test_valuation_uses_latest_balance_sheet_that_reports_long_term_debt(monkeypatch):
+    # CVX: its 10-Q long-term debt sits under a company-specific tag SEC's
+    # companyfacts doesn't carry -- the newest quarter shows short-term only.
+    monkeypatch.setattr(sec_edgar, "get_company_facts", _cvx_facts)
+    df, note = sec_edgar.valuation_balance_sheet("0000093410")
+    assert list(df.columns) == ["2025-12-31"]
+    assert "as of 2025-12-31" in note and "2026-09-30" in note
+    assert df.attrs[sec_edgar.SOURCES_KEY]["2025-12-31"]["Long-term debt"] == "LongTermDebtAndCapitalLeaseObligations"
+    assert df.loc["Cash and cash equivalents", "2025-12-31"] == 7_285 * M  # restricted-cash fallback
+
+
+def test_valuation_balance_sheet_is_the_newest_when_it_reports_long_term_debt(monkeypatch):
+    monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: _facts({"LongTermDebtNoncurrent": 100}))
+    out, note = sec_edgar.valuation_balance_sheet("0")
+    assert note is None and list(out.columns) == [END]
+
+
+def test_valuation_balance_sheet_without_any_long_term_debt_stays_on_newest(monkeypatch):
+    monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: _facts({"ShortTermBorrowings": 10}))
+    out, note = sec_edgar.valuation_balance_sheet("0")
+    assert note is None and list(out.columns) == [END]
+
+
+def test_pre_tax_income_falls_back_to_the_equity_method_variant(monkeypatch):
+    tag = "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments"
+    facts = {"entityName": "Fake", "facts": {"us-gaap": {
+        tag: {"units": {"USD": [_duration("2026-07-01", "2026-09-30", 13_625 * M)]}},
+    }}}
+    monkeypatch.setattr(sec_edgar, "get_company_facts", lambda cik: facts)
+    df = sec_edgar.build_statement("0", "Income Statement", n_periods=1)
+    assert df.loc["Income before taxes", "2026-09-30"] == 13_625 * M

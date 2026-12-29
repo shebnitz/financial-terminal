@@ -531,8 +531,8 @@ def build_cost_of_debt(
     cik = sec_edgar.get_cik_for_ticker(ticker)
     facts = sec_edgar.get_company_facts(cik)
     income_df = sec_edgar.build_statement(cik, "Income Statement", n_periods=4)
-    balance_df = sec_edgar.build_statement(cik, "Balance Sheet", n_periods=1)
-    notes: list[str] = []
+    balance_df, bs_note = sec_edgar.valuation_balance_sheet(cik)
+    notes: list[str] = [bs_note] if bs_note else []
 
     # 1. Coverage -> synthetic rating
     ebit = sec_edgar._ttm_sum(income_df, "Operating income")
