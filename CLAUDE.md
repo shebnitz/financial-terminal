@@ -9,7 +9,7 @@ and keep *this* file updated with every future change, the same discipline the o
 followed.
 
 Last synced from the Claude Docs charter (`520a4d43-dd8d-4fb6-a0fb-3c3b090418e4`) at **v1.15
-(2026-12-20)**; maintained directly in this file since then (current: **v1.26, 2026-12-28**). If you change scope, ship a tier, fix a bug, or make a decision worth
+(2026-12-20)**; maintained directly in this file since then (current: **v1.27, 2026-12-29**). If you change scope, ship a tier, fix a bug, or make a decision worth
 remembering, update this file in the same commit/session — don't let it drift the way a
 second source of truth always eventually does.
 
@@ -64,7 +64,7 @@ being deleted; see Section 9 for the recommendation on what happens to it.
 **Status as of this charter:** the first working slice is built and running — `sec_edgar.py`
 looks up any ticker's CIK, fetches its XBRL company facts, and builds a table for one of the
 three statements; `app.py` is the Streamlit GUI on top of it (ticker box, statement picker,
-CSV export); an offline test suite (3 tests, at charter-creation time — now 309) verifies the
+CSV export); an offline test suite (3 tests, at charter-creation time — now 312) verifies the
 trickier parsing logic without touching the network. The owner has it running end-to-end and is
 partway through setting up Git/GitHub.
 
@@ -144,7 +144,7 @@ Section 4.
 | Accounts payable | `AccountsPayableCurrent` | New |
 | Accrued and other current liabilities | `AccruedLiabilitiesCurrent` | New |
 | Operating lease liabilities, current | `OperatingLeaseLiabilityCurrent` | New |
-| Short-term borrowings | `ShortTermBorrowings`, `CommercialPaper`, `OtherShortTermBorrowings` | **v1.16** |
+| Short-term borrowings | `ShortTermBorrowings`, `NotesAndLoansPayable` (v1.27, KO), `CommercialPaper`, `OtherShortTermBorrowings` | **v1.16** |
 | Long-term debt, current portion | `LongTermDebtCurrent`, `NotesPayableCurrent` (v1.15), `LongTermDebtAndCapitalLeaseObligationsCurrent`, `DebtCurrent` (both v1.16) | New |
 | **Total current liabilities** | `LiabilitiesCurrent` | Built |
 | Long-term debt | `LongTermDebtNoncurrent`, `LongTermDebtAndCapitalLeaseObligations`, `LongTermNotesAndLoans`, `LongTermNotesPayable` (all three v1.16), `LongTermDebt` | Built |
@@ -242,7 +242,10 @@ Section 4.
 > whenever the parent row is (`rows_to_show()`). `missing_parts()` flags a part that's blank in
 > a period while another period of the same table reports a non-zero value — the table shades
 > that cell and its total amber ("⚠ missing") so a smaller quarter reads as missing data, not
-> less debt. Values are never filled in or carried forward.
+> less debt — unless the nearest reported values on both sides are zero (v1.27: companies drop
+> a balance-sheet line when it's zero). Values are never filled in or carried forward. The
+> "tagged twice" rule (IBM) applies only when the short-term figure comes from the broad
+> `ShortTermBorrowings` tag (v1.27).
 
 #### Market data (Finviz-sourced, via `finvizfinance`'s `stock_fundament()`)
 
@@ -902,6 +905,24 @@ decision gets made:
   META's current portion of long-term debt, and GOOGL's and KO's short-term borrowings, are
   missing in some quarters. 7 new offline tests (`tests/test_total_debt.py`, incl. an AppTest);
   309 passing.
+- **v1.27** (2026-12-29) — **fixes three gaps the itemized view surfaced**, at the owner's
+  request. (1) **GOOGL, a real bug since v1.16:** the IBM "one balance tagged twice" rule (2%
+  tolerance) treated GOOGL's $1,000M of commercial paper and $999M of current maturities at
+  2024-09-30 as one balance, understating that quarter's Total debt by $1B. The rule now applies
+  only when the short-term figure comes from the broad `ShortTermBorrowings` tag (IBM's case);
+  commercial paper can't hide current maturities. (2) **KO:** its balance-sheet line "Loans and
+  notes payable" is `NotesAndLoansPayable` — commercial paper plus other short-term loans
+  ($1,495M + $56M = $1,551M at FY2025), tagged every period, while `CommercialPaper` stopped
+  after Q1 2026. Added as the second candidate tag (only KO of 20 large companies checked uses
+  it), so KO's short-term borrowings fill every quarter (latest $73M; Total debt $41.5B →
+  $41.6B) and include the "other" loans the v1.16 note said were dropped. (3) **META's current
+  portion and GOOGL's Q1 2026 commercial paper:** genuinely zero — the companies show no such line
+  that quarter. `missing_parts()` no longer flags a gap whose nearest reported values on both
+  sides are zero; META still shows two flagged 2026 quarters, sitting next to its first non-zero
+  current portion ($2,747M at 2026-09-30) with nothing tagged. Live check, 12 companies × annual
+  and quarterly: parts equal the total everywhere; no other total changed. Remaining flags are
+  real reporting patterns (leases tagged only at fiscal year-end by AAPL, META, IBM, KO, PEP,
+  ORCL, JNJ). 3 new offline tests; 312 passing.
 - **v1.19.1** (2026-12-27) — the desktop launcher now pulls the latest `main` and installs any
   new requirements before starting the app, so a merged PR is one double-click away from being
   tested. No app code changed.
@@ -910,7 +931,7 @@ decision gets made:
 
 ## 2. Current State: What's Built
 
-As of 2026-12-28 (v1.26), in this repo:
+As of 2026-12-29 (v1.27), in this repo:
 
 - **`sec_edgar.py`** (77,598 bytes) — the data layer. `STATEMENTS` tag map covering all three
   statements per Section 1.3 above, `build_statement()` with the first-tag-wins fallback
@@ -948,7 +969,7 @@ As of 2026-12-28 (v1.26), in this repo:
   Tag Coverage work, not a numbered Tier) for checking whether a given ticker's real SEC filing
   data actually populates every field the app expects, surfacing gaps before the owner finds them
   by hand.
-- **`tests/`** — 309 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_beta.py`, `test_excel_export.py`, `test_damodaran_industry.py`, `test_dcf.py`, `test_consensus.py`, `test_app.py`,
+- **`tests/`** — 312 tests passing, across `test_sec_edgar.py`, `test_total_debt.py`, `test_fred_data.py`, `test_valuation.py`, `test_wacc.py`, `test_beta.py`, `test_excel_export.py`, `test_damodaran_industry.py`, `test_dcf.py`, `test_consensus.py`, `test_app.py`,
   `test_app_comparables.py`, `test_comparables.py`, `test_concurrent_comparables.py`,
   `test_coverage_check.py`, `test_dollar_units.py`, `test_error_handling.py`,
   `test_growth_chart.py`, `test_period_type.py`, `test_trend_chart.py`, `test_ttm_column.py`.
@@ -1026,17 +1047,22 @@ Keep this section honest and current — it's the "don't assume, check here firs
   its plain `LongTermDebtNoncurrent` line gets them counted twice — IBM appears to (~$1B,
   ~2%); the tag alone can't reveal it. (2) Several companies (AAPL, META, IBM) tag finance
   leases only at fiscal year-end, so their Q1–Q3 Total debt excludes leases while Q4 includes
-  them — a small (~1–2%) seasonal step, not fabricated over. (3) KO reports commercial paper
-  and other short-term borrowings separately; first-tag-wins keeps only commercial paper.
+  them — a small (~1–2%) seasonal step, not fabricated over. (3) *Resolved v1.27:* KO's short-term
+  borrowings now use its "Loans and notes payable" total (`NotesAndLoansPayable`).
   (4) Ford's (F) balance-sheet debt uses company-specific tags (no standard data after 2020).
   (5) Total debt incl. operating leases (v1.25) has the same kind of quarterly gaps: KO tags
   operating leases only at fiscal year-end (its quarterly row = Total debt alone), and T tags
   only the non-current part in quarters (~$3.6B of current missing). Shown as tagged, never
   carried forward. The balance-sheet liability also differs from the Valuation tab's
   capitalized-lease PV, which discounts the 10-K payment schedule at the Cost of Debt.
-  (6) Since v1.26 the table flags these gaps (amber "⚠ missing") rather than hiding them. Also
-  surfaced: META's current portion of long-term debt and GOOGL's / KO's short-term borrowings
-  are blank in some quarters — candidate tag fixes, not yet investigated.
+  (6) Since v1.26 the table flags these gaps (amber "⚠ missing") rather than hiding them; v1.27
+  fixed the GOOGL / KO / META cases it first surfaced. Still open: JNJ's current portion of
+  long-term debt is blank in quarters (its short-term line may bundle it — not investigated),
+  and T's 2024 quarters lack short-term borrowings.
+- **Odd balance-sheet column (found v1.27, not fixed):** JNJ's balance sheet shows a column
+  dated 2024-05-15 — not a quarter end (likely an instant fact from a debt-offering or other
+  non-periodic disclosure picked up as a period). Worth checking how `_quarterly_points()`
+  chooses instant dates.
 - **Investing-activities gaps (found v1.16, not yet fixed):** META Maturities/sales of
   investments is blank (and its FY2025 Q4 Purchases can't be derived — the annual figure and
   the 9-month cumulative sit under different tags); NVDA and ORCL have blank quarters in
@@ -1125,8 +1151,8 @@ Replaces Section 1.10 items 3 and 5 for Claude Code work; everything else in 1.1
    opens a PR — without stopping for step-by-step approval.
 3. **The owner merges every PR.** Claude never pushes to or merges into `main`. Each merged PR is
    the owner's checkpoint.
-4. **Every new function gets an offline test before "done."** The suite only grows (309 at
-   v1.26).
+4. **Every new function gets an offline test before "done."** The suite only grows (312 at
+   v1.27).
 5. **PR summaries instead of teaching guides.** Each PR states what changed, why, the visible
    effect on numbers, and what live-data checks ran. A narrated `TIERx_GUIDE.md` only when the
    owner asks for one.

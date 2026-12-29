@@ -452,7 +452,12 @@ STATEMENTS: dict[str, list[LineItem]] = {
             # report it as CommercialPaper, AMZN/IBM as ShortTermBorrowings.
             # Folded into Total debt (see _total_debt below).
             "Short-term borrowings",
-            ["ShortTermBorrowings", "CommercialPaper", "OtherShortTermBorrowings"],
+            # NotesAndLoansPayable (v1.27): KO's balance-sheet caption "Loans and
+            # notes payable" -- commercial paper plus other short-term loans
+            # ($1,495M + $56M = $1,551M at FY2025), tagged every period, while
+            # CommercialPaper stopped after Q1 2026. Of 20 large companies
+            # checked, only KO uses it.
+            ["ShortTermBorrowings", "NotesAndLoansPayable", "CommercialPaper", "OtherShortTermBorrowings"],
             "instant",
             category="Liabilities",
         ),
@@ -1035,7 +1040,7 @@ def debt_components(r: dict) -> dict[str, tuple[float | None, str | None]]:
         if current_src in INCLUDES_SHORT_TERM_DEBT_TAGS:
             # DebtCurrent is ALL current debt (TSLA), short-term included.
             parts[DEBT_PART_SHORT_TERM] = (None, "included in current portion (DebtCurrent)")
-        elif _same_figure(short_term, current):
+        elif sources.get("Short-term borrowings") == "ShortTermBorrowings" and _same_figure(short_term, current):
             # IBM tags its one "Short-term debt" balance-sheet line
             # (commercial paper + current maturities) under BOTH
             # ShortTermBorrowings ($5,089M) and
@@ -1043,7 +1048,10 @@ def debt_components(r: dict) -> dict[str, tuple[float | None, str | None]]:
             # FY2024 -- one number reported twice, not two debts. Two
             # genuinely separate balances matching within 2% would be a
             # coincidence; KO's commercial paper ($1,495M) vs. its current
-            # maturities ($1,822M) is the normal, distinct case.
+            # maturities ($1,822M) is the normal, distinct case. Only the broad
+            # ShortTermBorrowings caption can hide current maturities (v1.27):
+            # GOOGL's $1,000M of commercial paper and $999M of current
+            # maturities at 2024-09-30 are two debts, not one.
             parts[DEBT_PART_SHORT_TERM] = (None, "same balance as current portion (tagged twice)")
 
     lease_current = r.get("Finance lease liabilities, current")
@@ -1266,8 +1274,9 @@ def missing_parts(statement: str, df: pd.DataFrame) -> set[tuple[str, str]]:
     that make a total look smaller only because of missing data (e.g.
     finance leases tagged only at fiscal year-end). Totals left blank
     entirely aren't flagged; neither is a part the company never
-    reports (or only ever reports as zero), or one already inside another
-    line (see DEBT_NOTES_KEY)."""
+    reports (or only ever reports as zero), one already inside another
+    line (see DEBT_NOTES_KEY), or a gap whose nearest reported values on
+    both sides are zero."""
     notes = df.attrs.get(DEBT_NOTES_KEY, {})
     flagged: set[tuple[str, str]] = set()
     for child, parent in child_rows(statement).items():
@@ -1276,8 +1285,24 @@ def missing_parts(statement: str, df: pd.DataFrame) -> set[tuple[str, str]]:
         row = df.loc[child]
         if not (row.notna() & (row != 0)).any():
             continue  # never reported, or only ever as zero (T's short-term borrowings)
-        for col in df.columns:
-            if pd.isnull(row[col]) and not pd.isnull(df.loc[parent, col]) and col not in notes.get(child, {}):
+        cols = list(df.columns)
+        for i, col in enumerate(cols):
+            if not pd.isnull(row[col]) or pd.isnull(df.loc[parent, col]) or col in notes.get(child, {}):
+                continue
+            # The nearest reported values on either side: a gap between
+            # zeros (or a zero and the table's edge) is presumed to be
+            # nothing to report -- companies drop a balance-sheet line when
+            # it's zero (META's current debt before 2026, GOOGL's commercial
+            # paper in Q1 2026) -- so only a gap next to a non-zero value is
+            # flagged.
+            neighbours = []
+            for step in (-1, 1):
+                j = i + step
+                while 0 <= j < len(cols) and pd.isnull(row[cols[j]]):
+                    j += step
+                if 0 <= j < len(cols):
+                    neighbours.append(row[cols[j]])
+            if any(v != 0 for v in neighbours):
                 flagged.add((child, col))
     return flagged
 

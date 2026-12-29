@@ -333,7 +333,8 @@ def test_short_term_notes_for_debt_current_and_one_balance_tagged_twice():
     parts = sec_edgar.debt_components({"Short-term borrowings": 5, "Long-term debt, current portion": 20,
                                        sec_edgar.SOURCES_KEY: srcs})
     assert parts[sec_edgar.DEBT_PART_SHORT_TERM] == (None, "included in current portion (DebtCurrent)")
-    parts = sec_edgar.debt_components({"Short-term borrowings": 5_089, "Long-term debt, current portion": 5_059})
+    parts = sec_edgar.debt_components({"Short-term borrowings": 5_089, "Long-term debt, current portion": 5_059,
+                                       sec_edgar.SOURCES_KEY: {"Short-term borrowings": "ShortTermBorrowings"}})
     assert parts[sec_edgar.DEBT_PART_SHORT_TERM][0] is None
     assert "tagged twice" in parts[sec_edgar.DEBT_PART_SHORT_TERM][1]
 
@@ -366,3 +367,39 @@ def test_app_shows_parts_indented_with_missing_flags(monkeypatch):
     assert table.loc["\u2003↳ Finance lease liabilities", Q_END] == "⚠ missing"
     assert table.loc["Total debt", Q_END].startswith("⚠ ")
     assert table.loc["Total debt", FY_END] == f"{7_979 + 12_350 + 78_328 + 1_500:,}"
+
+
+# ---------------------------------------------------------------------------
+# v1.27: gaps the itemized view surfaced (GOOGL, KO, META)
+# ---------------------------------------------------------------------------
+
+def test_commercial_paper_close_to_current_maturities_is_not_a_duplicate(monkeypatch):
+    # GOOGL, 2024-09-30: $1,000M commercial paper, $999M current maturities --
+    # within 2%, but commercial paper can't hide current maturities.
+    df = _balance_sheet(
+        monkeypatch, {"CommercialPaper": 1_000, "LongTermDebtCurrent": 999, "LongTermDebtNoncurrent": 12_297}
+    )
+    assert _row(df, sec_edgar.DEBT_PART_SHORT_TERM) == 1_000
+    assert _total_debt(df) == 1_000 + 999 + 12_297
+
+
+def test_ko_loans_and_notes_payable_beats_commercial_paper(monkeypatch):
+    # KO FY2025: "Loans and notes payable" $1,551M = commercial paper $1,495M + other $56M.
+    df = _balance_sheet(
+        monkeypatch,
+        {"NotesAndLoansPayable": 1_551, "CommercialPaper": 1_495, "OtherShortTermBorrowings": 56,
+         "LongTermDebtAndCapitalLeaseObligationsCurrent": 1_822, "LongTermDebtAndCapitalLeaseObligations": 42_119},
+    )
+    assert _row(df, "Short-term borrowings") == 1_551
+    assert _total_debt(df) == 1_551 + 1_822 + 42_119
+
+
+def test_a_gap_between_zeros_is_not_flagged_but_one_next_to_a_value_is():
+    # Columns newest first, META-shaped current portion: 2,747 / blank / blank / 0 / blank / blank.
+    cols = ["q6", "q5", "q4", "q3", "q2", "q1"]
+    df = pd.DataFrame(
+        [[100.0] * 6, [2_747.0, None, None, 0.0, None, None]],
+        index=["Total debt", sec_edgar.DEBT_PART_CURRENT], columns=cols,
+    )
+    flagged = sec_edgar.missing_parts("Balance Sheet", df)
+    assert flagged == {(sec_edgar.DEBT_PART_CURRENT, "q5"), (sec_edgar.DEBT_PART_CURRENT, "q4")}
